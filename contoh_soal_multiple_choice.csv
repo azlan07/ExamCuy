@@ -1,0 +1,4 @@
+type,content,points,option_a,option_b,option_c,option_d,option_e,correct_option,answer_key,pairs,explanation
+multiple_choice,"<p>Planet apakah yang dikenal sebagai <em>Planet Merah</em> dalam tata surya kita?</p>",5,"Venus","Mars","Jupiter","Saturnus","Merkurius",B,,,"Mars tampak berwarna kemerahan karena tingginya kandungan oksida besi di permukaannya."
+multiple_choice,"<p>Berapakah hasil dari perhitungan matematika dasar <strong>12 x 8 + 4</strong>?</p>",5,"96","98","100","104","108",C,,,"12 dikalikan 8 sama dengan 96, kemudian ditambah 4 menjadi 100."
+multiple_choice,"<p>Organel sel yang berfungsi sebagai tempat pembentukan energi (respirasi seluler) adalah...</p>",5,"Mitokondria","Ribosom","Badan Golgi","Kloroplas","Nukleus",A,,,"Mitokondria sering disebut sebagai pembangkit tenaga (powerhouse) sel."

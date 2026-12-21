@@ -1,0 +1,5 @@
+type,content,points,option_a,option_b,option_c,option_d,option_e,correct_option,answer_key,pairs,explanation
+multiple_choice,"<p>Siapakah presiden pertama Republik Indonesia yang memproklamasikan kemerdekaan pada tahun 1945?</p>",5,"Ir. Soekarno","Drs. Mohammad Hatta","Jenderal Soedirman","Sutan Sjahrir","Mr. Soepomo",A,,,"Ir. Soekarno adalah proklamator dan presiden pertama RI."
+short_answer,"<p>Apakah nama ibukota negara Indonesia saat ini sebelum berpindah secara penuh ke IKN?</p>",5,,,,,,,Jakarta,,"Ibukota Indonesia saat ini masih bertempat di Jakarta."
+essay,"<p>Jelaskan secara singkat proses <strong>fotosintesis</strong> pada tumbuhan hijau dan sebutkan zat apa saja yang dihasilkan!</p>",10,,,,,,,,,"Tumbuhan menyerap air (H2O) dan karbon dioksida (CO2) dengan bantuan sinar matahari dan klorofil untuk menghasilkan glukosa (C6H12O6) dan oksigen (O2)."
+matching,"<p>Pasangkanlah nama negara di kolom kiri dengan nama ibukotanya yang sesuai di kolom kanan!</p>",10,,,,,,,,,"Indonesia|Jakarta;Jepang|Tokyo;Prancis|Paris;Inggris|London;Mesir|Kairo","Pasangan yang benar: Indonesia - Jakarta, Jepang - Tokyo, Prancis - Paris, Inggris - London, Mesir - Kairo."
