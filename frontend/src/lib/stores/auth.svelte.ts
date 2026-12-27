@@ -3,6 +3,16 @@ import { createWebSocket, type WebSocketClient } from '#lib/services/websocket.j
 import { API_BASE_URL, ENDPOINTS, getApiUrl, getWsUrl } from '#lib/config.js';
 import type { User } from '#lib/types/index.js';
 
+/** Same browser, same id: lets the server tell a reconnect from a second device. */
+function deviceId() {
+	let id = localStorage.getItem('cuyexam_device');
+	if (!id) {
+		id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+		localStorage.setItem('cuyexam_device', id);
+	}
+	return id;
+}
+
 class AuthStore {
 	// Svelte 5 state runes
 	#token = $state<string | null>(null);
@@ -12,7 +22,7 @@ class AuthStore {
 	#wsConnected = $state<boolean>(false);
 	// Pages subscribe here; subscriptions survive socket replacement.
 	#handlers = new Map<string, Set<(data: any) => void>>();
-	#backendConnected = $state<boolean>(false);
+	#backendConnected = $state<boolean>(true); // until a check says otherwise
 
 	// Concurrency control for token refreshes
 	#isRefreshing = false;
@@ -132,14 +142,21 @@ class AuthStore {
 			if (this.#tokenExpiring() && !(await this.refreshTokens())) {
 				throw new Error('token refresh unavailable');
 			}
-			return getWsUrl(examId ? { token: this.#token!, exam_id: examId } : { token: this.#token! });
+			return getWsUrl(examId ? { token: this.#token!, exam_id: examId, device: deviceId() } : { token: this.#token! });
 		});
 		socket.on('connect', () => (this.#wsConnected = true));
 		socket.on('disconnect', () => (this.#wsConnected = false));
-		for (const type of ['connect', 'student_status', 'cheat_warning', 'force_submit', 'force_submit_ack', 'answer_ack']) {
+		for (const type of ['connect', 'student_status', 'cheat_warning', 'force_submit', 'force_submit_ack', 'answer_ack', 'session_replaced', 'time_sync', 'announcement', 'student_progress']) {
 			socket.on(type, (data) => this.#handlers.get(type)?.forEach((handler) => handler(data)));
 		}
 		this.#socket = socket;
+	}
+
+	/** Stops reconnecting; the page stays signed in. */
+	closeWebSocket() {
+		this.#socket?.disconnect();
+		this.#socket = null;
+		this.#wsConnected = false;
 	}
 
 	onWs(type: string, handler: (data: any) => void): () => void {
@@ -248,6 +265,22 @@ class AuthStore {
 		sessionStorage.removeItem('token');
 		sessionStorage.removeItem('refresh_token');
 		sessionStorage.removeItem('user');
+	}
+
+	/** The server ends every other session of this account and hands this one new tokens. */
+	async changePassword(current: string, next: string) {
+		const res = await this.authFetch('/api/v1/auth/password', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ current_password: current, new_password: next })
+		});
+		const data = await res.json().catch(() => ({}));
+		if (!res.ok) throw new Error(data.message || 'Kata sandi gagal diganti');
+		this.#token = data.token;
+		this.#refreshToken = data.refresh_token;
+		sessionStorage.setItem('token', data.token);
+		sessionStorage.setItem('refresh_token', data.refresh_token);
+		this.initWebSocket();
 	}
 
 	/** `revoke` ends the session on the server too (all devices). */

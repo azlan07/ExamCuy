@@ -1,5 +1,5 @@
 /**
- * Centralized Configuration for Examify CBT Frontend
+ * Centralized Configuration for the cuyexam frontend
  * Supports local development, Docker, LAN testing, and production deployments.
  */
 

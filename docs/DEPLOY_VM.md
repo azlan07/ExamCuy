@@ -38,9 +38,11 @@ Skrip memasang PostgreSQL, membuat database dengan password acak, membuat `JWT_S
 
 Setelah akun admin terbentuk, hapus baris `ADMIN_PASSWORD` dari `examify.env`.
 
-**Upgrade:** buat bundel baru lalu jalankan `install.sh` lagi. Database dan `examify.env` dipertahankan. Lakukan backup dahulu dan jangan upgrade saat ujian berlangsung.
+**Upgrade:** buat bundel baru lalu jalankan `install.sh` lagi. Database, `examify.env`, serta gambar dan audio soal dipertahankan. Lakukan backup dahulu dan jangan upgrade saat ujian berlangsung.
 
 Migrasi `018` mengubah kolom `seb_required` menjadi `lockdown`: ujian yang dulu wajib SEB sekarang memakai Mode Ujian Terkunci. Binary lama tidak bisa dijalankan lagi di database yang sudah dimigrasi, jadi kembali ke versi lama berarti memulihkan backup. `SEB_CONFIG_KEY` di `examify.env` tidak dipakai lagi dan boleh dihapus.
+
+Migrasi `019` menambah kelas, identitas sekolah, dan tambahan waktu. Data lama tidak berubah.
 
 ## 4. Konfigurasi
 
@@ -50,6 +52,7 @@ Migrasi `018` mengubah kolom `seb_required` menjadi `lockdown`: ujian yang dulu 
 | `DATABASE_URL` | Koneksi PostgreSQL |
 | `JWT_SECRET` | Wajib acak, minimal 16 karakter (`openssl rand -hex 32`). Server menolak jalan bila lemah |
 | `STATIC_DIR`, `MIGRATIONS_DIR` | Lokasi file web dan migrasi |
+| `UPLOAD_DIR` | Tempat gambar dan audio soal. Service memakai `/var/lib/examify`; tidak perlu diisi |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Membuat super admin pertama bila belum ada (password 8+ karakter) |
 | `SEED_DEMO` | `true` membuat akun demo. Biarkan `false` di sekolah |
 | `DB_MAX_CONNS`, `DB_MIN_CONNS` | 20 dan 5 |
@@ -62,12 +65,16 @@ journalctl -u examify -f
 ls /var/backups/examify            # backup harian, disimpan 14 hari
 ```
 
+`/var/backups/examify/media` berisi salinan gambar dan audio soal. Salinan ini hanya bertambah dan tidak ikut dihapus setelah 14 hari.
+
 Pulihkan backup (menimpa data yang ada):
 
 ```bash
 systemctl stop examify
 su postgres -c "pg_restore --clean --if-exists -d examify" < /var/backups/examify/NAMA.dump
-systemctl start examify
+systemctl start examify                                   # membuat /var/lib/examify
+cp -r /var/backups/examify/media/. /var/lib/examify/      # gambar dan audio soal
+chown -R examify: /var/lib/examify
 ```
 
 Salin backup ke luar VM, dan ambil snapshot VirtualBox sebelum hari ujian.
@@ -95,7 +102,13 @@ Instalasi ini memakai HTTP tanpa enkripsi. Password dan token bisa disadap oleh 
 
 ## 8. Perangkat siswa dan Mode Ujian Terkunci
 
-SEB tidak dipakai lagi. Guru menyalakan **Mode Ujian Terkunci** per ujian (bawaan: menyala). Saat ujian dimulai, browser masuk layar penuh. Keluar dari halaman (ganti tab atau aplikasi, pindah jendela, keluar layar penuh) dihitung satu pelanggaran dan pengawas diberi tahu. Pelanggaran ke-3 menutup ujian, mengumpulkan jawaban yang tersimpan, dan menandai siswa **CURANG**. Guru bisa memakai **Buka Kembali** bila tuduhan keliru.
+SEB tidak dipakai lagi. Guru menyalakan **Mode Ujian Terkunci** per ujian (bawaan: menyala). Saat ujian dimulai, browser masuk layar penuh. Keluar dari halaman (ganti tab atau aplikasi, pindah jendela, keluar layar penuh) dihitung satu pelanggaran dan pengawas diberi tahu. Siswa yang tetap di luar mendapat satu pelanggaran lagi setiap 20 detik. Pelanggaran ke-3 menutup ujian, mengumpulkan jawaban yang tersimpan, dan menandai siswa **CURANG**. Guru bisa memakai **Buka kembali** bila tuduhan keliru.
+
+Yang juga dijaga:
+
+- Satu siswa hanya bisa mengerjakan di satu perangkat. Membuka ujian di perangkat lain menutup yang lama dan memberi tahu pengawas.
+- Salin, tempel, klik kanan, dan pintasan keyboard diblokir. Print Screen, developer tools, dan layar kedua dicatat tanpa dihitung sebagai pelanggaran.
+- Nama dan email siswa tercetak samar di lembar soal, supaya foto layar bisa dilacak.
 
 **Batas yang harus diketahui:**
 
@@ -109,10 +122,14 @@ SEB tidak dipakai lagi. Guru menyalakan **Mode Ujian Terkunci** per ujian (bawaa
 
 **Penguatan opsional di perangkat** (lebih kuat daripada deteksi di halaman):
 
-- Windows: jalankan `chrome.exe --kiosk http://IP_VM/` dengan akun siswa terbatas. Keluar dari kiosk: Alt+F4.
+- Windows: di halaman **Pengawasan**, klik **Unduh peluncur**, lalu salin `cuyexam-kiosk.bat` ke komputer siswa. Browser terbuka tanpa tab dan alamat. Peluncur juga mengizinkan halaman mengunci tombol sistem (Alt+Tab, tombol Windows) lewat Keyboard Lock API di Chrome 68+ atau Edge 79+. Keluar: Alt+F4. **Belum diuji di Windows asli**; coba di satu komputer dulu. Pakai akun Windows terbatas.
 - Android: aktifkan "Sematkan aplikasi/layar" (Screen pinning) lalu sematkan Chrome.
 - iPhone/iPad: aktifkan Guided Access (Akses Terpandu).
 
 ## 9. Menambah banyak siswa
 
-Menu **Manajemen Pengguna** > **Impor siswa dari CSV**. Unduh template (`nama;email;password`), maksimal 500 baris per berkas. Baris yang gagal ditampilkan beserta alasannya.
+Menu **Pengguna** > **Impor siswa dari CSV**. Unduh template (`nama,nis,kelas,password`), maksimal 500 baris per berkas. Baris yang gagal ditampilkan beserta alasannya.
+
+- Siswa masuk dengan NIS. Kolom `email` boleh dipakai sebagai ganti `nis`.
+- Password boleh dikosongkan. Setelah impor, buat password dan kartunya sekaligus lewat **Buat kartu login**, per kelas. Membuat kartu lagi mengganti password kelas itu, jadi cetak sekali sebelum ujian.
+- Isi menu **Sekolah** lebih dahulu supaya kop tercetak di kartu, daftar hadir, dan berita acara.

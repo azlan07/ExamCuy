@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"net/mail"
+	"regexp"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -24,6 +25,7 @@ type UserResp struct {
 	Email     string `json:"email"`
 	Name      string `json:"name"`
 	Role      string `json:"role"`
+	ClassName string `json:"class_name"`
 	IsActive  bool   `json:"is_active"`
 	CreatedBy string `json:"created_by,omitempty"`
 }
@@ -41,7 +43,7 @@ func canManageUser(actorRole, targetRole string) bool {
 // GET /api/v1/users
 func (h *UserHandler) List(c echo.Context) error {
 	ctx := c.Request().Context()
-	rows, err := h.db.Query(ctx, "SELECT id, email, name, role, is_active, created_by FROM users ORDER BY created_at DESC")
+	rows, err := h.db.Query(ctx, "SELECT id, email, name, role, class_name, is_active, created_by FROM users ORDER BY created_at DESC, name")
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
@@ -51,7 +53,7 @@ func (h *UserHandler) List(c echo.Context) error {
 	for rows.Next() {
 		var u UserResp
 		var createdBy *string
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.IsActive, &createdBy); err == nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.ClassName, &u.IsActive, &createdBy); err == nil {
 			if createdBy != nil {
 				u.CreatedBy = *createdBy
 			}
@@ -64,10 +66,21 @@ func (h *UserHandler) List(c echo.Context) error {
 
 var validRoles = map[string]bool{"super_admin": true, "admin": true, "teacher": true, "student": true}
 
-func validateUser(email, name, role *string) error {
-	*email, *name = strings.ToLower(strings.TrimSpace(*email)), strings.TrimSpace(*name)
-	if addr, err := mail.ParseAddress(*email); err != nil || addr.Address != *email {
-		return echo.NewHTTPError(http.StatusBadRequest, "email tidak valid")
+// Many students have no email address, so users.email holds any login: an email, a NIS or a username.
+var loginPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,63}$`)
+
+func validateUser(login, name, role, class *string) error {
+	*login, *name = strings.ToLower(strings.TrimSpace(*login)), strings.TrimSpace(*name)
+	*class = strings.Join(strings.Fields(*class), " ")
+	addr, err := mail.ParseAddress(*login)
+	if isEmail := err == nil && addr.Address == *login; !isEmail && !loginPattern.MatchString(*login) {
+		return echo.NewHTTPError(http.StatusBadRequest, "email atau NIS tidak valid: minimal 3 karakter, hanya huruf, angka, titik, garis bawah dan strip")
+	}
+	if len(*class) > 40 {
+		return echo.NewHTTPError(http.StatusBadRequest, "nama kelas maksimal 40 karakter")
+	}
+	if *role != "student" {
+		*class = ""
 	}
 	if *name == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "nama wajib diisi")
@@ -83,6 +96,19 @@ type CreateUserReq struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
 	Role     string `json:"role"`
+	Class    string `json:"class_name"`
+}
+
+// bcrypt ignores everything after 72 bytes.
+func hashPassword(password string) (string, error) {
+	if len(password) < 8 || len(password) > 72 {
+		return "", echo.NewHTTPError(http.StatusBadRequest, "password harus 8 sampai 72 karakter")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	return string(hash), nil
 }
 
 // POST /api/v1/users
@@ -101,16 +127,12 @@ func (h *UserHandler) Create(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusForbidden, "tidak berhak membuat user dengan role "+req.Role)
 	}
 
-	if err := validateUser(&req.Email, &req.Name, &req.Role); err != nil {
+	if err := validateUser(&req.Email, &req.Name, &req.Role, &req.Class); err != nil {
 		return err
 	}
-	if len(req.Password) < 8 {
-		return echo.NewHTTPError(http.StatusBadRequest, "password minimal 8 karakter")
-	}
-
-	hashedPass, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	hashedPass, err := hashPassword(req.Password)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to hash password")
+		return err
 	}
 
 	actorID, _ := c.Get("user_id").(string)
@@ -118,10 +140,10 @@ func (h *UserHandler) Create(c echo.Context) error {
 
 	var newID string
 	err = h.db.QueryRow(ctx, `
-		INSERT INTO users (email, name, password, role, is_active, created_by)
-		VALUES ($1, $2, $3, $4, true, $5)
+		INSERT INTO users (email, name, password, role, class_name, is_active, created_by)
+		VALUES ($1, $2, $3, $4, $5, true, $6)
 		RETURNING id
-	`, req.Email, req.Name, string(hashedPass), req.Role, actorID).Scan(&newID)
+	`, req.Email, req.Name, hashedPass, req.Role, req.Class, actorID).Scan(&newID)
 
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
@@ -134,6 +156,9 @@ type UpdateUserReq struct {
 	Email string `json:"email"`
 	Name  string `json:"name"`
 	Role  string `json:"role"`
+	Class string `json:"class_name"`
+	// Empty keeps the current password.
+	Password string `json:"password"`
 }
 
 // PUT /api/v1/users/:id
@@ -167,16 +192,24 @@ func (h *UserHandler) Update(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusForbidden, "tidak berhak mengubah menjadi role "+req.Role)
 	}
 
-	if err := validateUser(&req.Email, &req.Name, &req.Role); err != nil {
+	if err := validateUser(&req.Email, &req.Name, &req.Role, &req.Class); err != nil {
 		return err
 	}
+	newHash := ""
+	if req.Password != "" {
+		if newHash, err = hashPassword(req.Password); err != nil {
+			return err
+		}
+	}
 
+	// A new role or password ends every session of this account.
 	_, err = h.db.Exec(ctx, `
 		UPDATE users 
-		SET email = $1, name = $2, role = $3::text, updated_at = NOW(),
-			token_version = token_version + CASE WHEN role <> $3::text THEN 1 ELSE 0 END
+		SET email = $1, name = $2, role = $3::text, class_name = $5, updated_at = NOW(),
+			password = CASE WHEN $6::text <> '' THEN $6::text ELSE password END,
+			token_version = token_version + CASE WHEN role <> $3::text OR $6::text <> '' THEN 1 ELSE 0 END
 		WHERE id = $4
-	`, req.Email, req.Name, req.Role, id)
+	`, req.Email, req.Name, req.Role, id, req.Class, newHash)
 
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())

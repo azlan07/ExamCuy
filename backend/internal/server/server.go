@@ -49,9 +49,13 @@ func New(cfg *config.Config, db *pgxpool.Pool) (*echo.Echo, *ws.Hub) {
 	// ${path} only, so tokens in query strings never reach the log.
 	e.Use(echomw.LoggerWithConfig(echomw.LoggerConfig{Format: "${time_rfc3339} ${remote_ip} ${method} ${path} ${status} ${latency_human}\n"}))
 	e.Use(echomw.Recover())
-	e.Use(echomw.BodyLimit("2M"))
+	// Uploads stream to disk and enforce their own limit per file type.
+	e.Use(echomw.BodyLimitWithConfig(echomw.BodyLimitConfig{Limit: "2M", Skipper: func(c echo.Context) bool { return c.Path() == "/api/v1/media" }}))
 	e.Use(echomw.CORSWithConfig(echomw.CORSConfig{AllowOrigins: cfg.CORSOrigins}))
-	e.Use(echomw.GzipWithConfig(echomw.GzipConfig{Skipper: func(c echo.Context) bool { return c.Path() == "/api/v1/ws" }}))
+	e.Use(echomw.GzipWithConfig(echomw.GzipConfig{Skipper: func(c echo.Context) bool {
+		// Media is already compressed, and audio seeking needs byte ranges.
+		return c.Path() == "/api/v1/ws" || c.Path() == "/api/media/:name"
+	}}))
 	if cfg.StaticDir != "" {
 		e.Use(echomw.StaticWithConfig(echomw.StaticConfig{
 			Root:  cfg.StaticDir,
@@ -70,6 +74,8 @@ func New(cfg *config.Config, db *pgxpool.Pool) (*echo.Echo, *ws.Hub) {
 	questionHandler := handler.NewQuestionHandler(db)
 	categoryHandler := handler.NewCategoryHandler(db)
 	userHandler := handler.NewUserHandler(db)
+	schoolHandler := handler.NewSchoolHandler(db)
+	mediaHandler := handler.NewMediaHandler(cfg.UploadDir)
 
 	e.GET("/api/health", func(c echo.Context) error {
 		ctx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Second)
@@ -86,11 +92,15 @@ func New(cfg *config.Config, db *pgxpool.Pool) (*echo.Echo, *ws.Hub) {
 		e.POST(prefix+"/refresh", authHandler.Refresh)
 	}
 
+	e.GET("/api/media/:name", mediaHandler.Serve)
+	e.GET("/api/v1/school", schoolHandler.Get)
+
 	api := e.Group("/api/v1", middleware.JWTAuth(jwtManager, db))
 	staff := middleware.RoleAuth("teacher", "admin", "super_admin")
 
 	// Every signed-in role; handlers narrow students to their own exams.
 	api.POST("/auth/logout", authHandler.Logout)
+	api.POST("/auth/password", authHandler.ChangePassword, staff)
 	api.GET("/exams", examHandler.List)
 	api.GET("/exams/:id", examHandler.Get)
 	api.POST("/exams/:id/start", examHandler.Start)
@@ -117,12 +127,19 @@ func New(cfg *config.Config, db *pgxpool.Pool) (*echo.Echo, *ws.Hub) {
 	api.GET("/exams/:id/submissions", examHandler.ListSubmissions, staff, ownExam)
 	api.POST("/exams/:id/regrade", examHandler.Regrade, staff, ownExam)
 	api.POST("/exams/:id/participants/:user_id/reopen", examHandler.Reopen, staff, ownExam)
+	api.GET("/exams/:id/analysis", examHandler.Analysis, staff, ownExam)
+	api.POST("/exams/:id/extra-time", hub.ExtraTime, staff, ownExam)
+	api.POST("/exams/:id/announce", hub.Announce, staff, ownExam)
 	api.GET("/students", authHandler.ListStudents, staff)
+	api.POST("/media", mediaHandler.Upload, staff)
+	api.PUT("/school", schoolHandler.Update, middleware.RoleAuth("super_admin", "admin"))
 
 	users := api.Group("/users", middleware.RoleAuth("super_admin", "admin"))
 	users.GET("", userHandler.List)
 	users.POST("", userHandler.Create)
 	users.POST("/import", userHandler.Import)
+	users.POST("/cards", userHandler.Cards)
+	users.PATCH("/class", userHandler.RenameClass)
 	users.PUT("/:id", userHandler.Update)
 	users.PATCH("/:id/deactivate", userHandler.Deactivate)
 

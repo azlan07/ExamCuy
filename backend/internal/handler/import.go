@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/labstack/echo/v4"
-	"golang.org/x/crypto/bcrypt"
 )
 
 const maxImport = 500
@@ -30,26 +29,23 @@ func (h *UserHandler) Import(c echo.Context) error {
 			failed = append(failed, map[string]any{"row": i + 1, "email": u.Email, "reason": reason})
 		}
 		role := "student"
-		if err := validateUser(&u.Email, &u.Name, &role); err != nil {
+		if err := validateUser(&u.Email, &u.Name, &role, &u.Class); err != nil {
 			reject(fmt.Sprint(err.(*echo.HTTPError).Message))
 			continue
 		}
-		if len(u.Password) < 8 || len(u.Password) > 72 {
-			reject("password harus 8 sampai 72 karakter")
+		hash, err := hashPassword(u.Password)
+		if err != nil {
+			reject(fmt.Sprint(err.(*echo.HTTPError).Message))
 			continue
 		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(u.Password), bcrypt.DefaultCost)
-		if err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		}
-		tag, err := h.db.Exec(ctx, `INSERT INTO users (email, name, password, role, created_by)
-			SELECT $1::text, $2, $3, 'student', $4 WHERE NOT EXISTS (SELECT 1 FROM users WHERE lower(email) = $1::text)`,
-			u.Email, u.Name, string(hash), c.Get("user_id"))
+		tag, err := h.db.Exec(ctx, `INSERT INTO users (email, name, password, role, class_name, created_by)
+			SELECT $1::text, $2, $3, 'student', $5, $4 WHERE NOT EXISTS (SELECT 1 FROM users WHERE lower(email) = $1::text)`,
+			u.Email, u.Name, hash, c.Get("user_id"), u.Class)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 		}
 		if tag.RowsAffected() == 0 {
-			reject("email sudah terdaftar")
+			reject("email atau NIS sudah terdaftar")
 			continue
 		}
 		created++

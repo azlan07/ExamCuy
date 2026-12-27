@@ -1,10 +1,10 @@
 > **Dokumen lama dan tidak akurat lagi.** Jangan dipakai sebagai acuan. Lihat [README](./README.md), [PRD](./docs/PRD.md), [daftar fitur](./docs/FEATURES.md), dan [panduan deploy](./docs/DEPLOY_VM.md).
 
-Berikut adalah dokumentasi alur kerja (workflow) terintegrasi yang menggabungkan seluruh optimasi, aturan bisnis, dan struktur database dari **Examify CBT Platform v2.0**. Dokumen ini dirancang agar Frontend (Svelte 5) dan Backend (Go/Echo) berjalan dalam sinkronisasi sempurna.
+Berikut adalah dokumentasi alur kerja (workflow) terintegrasi yang menggabungkan seluruh optimasi, aturan bisnis, dan struktur database dari **cuyexam v2.0**. Dokumen ini dirancang agar Frontend (Svelte 5) dan Backend (Go/Echo) berjalan dalam sinkronisasi sempurna.
 
 ---
 
-# 📘 Examify CBT v2.0 — Integrated Workflow & Architecture
+# 📘 cuyexam v2.0 — Integrated Workflow & Architecture
 
 ## 1. Struktur Database (PostgreSQL)
 Berikut adalah skema final yang mendukung pemisahan Bank Soal dan Soal Ujian, serta state machine ujian.
@@ -227,4 +227,4 @@ Setiap request HTTP/WebSocket akan melewati pipeline ini secara berurutan:
 | **Sinkronisasi Jawaban, Heartbeat, Anti-Cheat** | WebSocket | Koneksi persisten, latensi sangat rendah, overhead kecil per pesan. |
 | **Auto-Submit dari Server** | WebSocket (Push) | Server mendorong perintah submit ke client jika heartbeat hilang. |
 
-Dokumen ini siap digunakan sebagai *blueprint* tunggal (Single Source of Truth) untuk AI Agent atau tim developer dalam mengeksekusi pembangunan Examify CBT v2.0.  
+Dokumen ini siap digunakan sebagai *blueprint* tunggal (Single Source of Truth) untuk AI Agent atau tim developer dalam mengeksekusi pembangunan cuyexam v2.0.  

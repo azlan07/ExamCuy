@@ -5,10 +5,12 @@ import "time"
 type QuestionType string
 
 const (
-	QuestionTypeMultipleChoice QuestionType = "multiple_choice"
-	QuestionTypeEssay          QuestionType = "essay"
-	QuestionTypeMatching       QuestionType = "matching"
-	QuestionTypeShortAnswer    QuestionType = "short_answer"
+	QuestionTypeMultipleChoice   QuestionType = "multiple_choice"
+	QuestionTypeMultipleResponse QuestionType = "multiple_response"
+	QuestionTypeTrueFalse        QuestionType = "true_false"
+	QuestionTypeEssay            QuestionType = "essay"
+	QuestionTypeMatching         QuestionType = "matching"
+	QuestionTypeShortAnswer      QuestionType = "short_answer"
 )
 
 type Exam struct {
@@ -87,6 +89,7 @@ type User struct {
 	Name      string    `json:"name"`
 	Password  string    `json:"-"`
 	Role      string    `json:"role"`
+	ClassName string    `json:"class_name"`
 	IsActive  bool      `json:"is_active"`
 	CreatedBy *string   `json:"created_by,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -168,6 +171,7 @@ type MonitoredParticipant struct {
 	UserID          string     `json:"user_id"`
 	Name            string     `json:"name"`
 	Email           string     `json:"email"`
+	ClassName       string     `json:"class_name"`
 	ExamID          string     `json:"exam_id"`
 	ExamTitle       string     `json:"exam_title"`
 	Status          string     `json:"status"`
@@ -176,4 +180,8 @@ type MonitoredParticipant struct {
 	UserAgent       *string    `json:"user_agent"`
 	CheatCount      int        `json:"cheat_count"`
 	Cheated         bool       `json:"cheated"`
+	Answered        int        `json:"answered"`
+	Total           int        `json:"total"`
+	Deadline        *time.Time `json:"deadline"`
+	ExtraMinutes    int        `json:"extra_minutes"`
 }

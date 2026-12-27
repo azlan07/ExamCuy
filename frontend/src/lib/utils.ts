@@ -66,6 +66,17 @@ export type WithoutChild<T> = Omit<T, "child">;
 export type WithoutChildren<T> = Omit<T, "children">;
 export type WithoutChildrenOrChild<T> = Omit<T, "children" | "child">;
 
+export const questionTypes: Record<string, string> = {
+	multiple_choice: 'Pilihan ganda',
+	multiple_response: 'Pilihan ganda kompleks',
+	true_false: 'Benar atau salah',
+	matching: 'Menjodohkan',
+	short_answer: 'Isian singkat',
+	essay: 'Esai'
+};
+
+export const durationText = (seconds: number) => (seconds >= 60 ? `${Math.floor(seconds / 60)} mnt ${seconds % 60} dtk` : `${seconds || 0} dtk`);
+
 /** The server's own message for a failed request, so users see why it failed. */
 export async function apiError(res: Response, fallback: string): Promise<Error> {
 	const body = await res.json().catch(() => ({}));
@@ -98,33 +109,4 @@ export function parseStored(value: unknown): any {
 	} catch {
 		return value;
 	}
-}
-
-/** Minimal CSV reader: quoted fields, doubled quotes, and ";" as used by Indonesian Excel. */
-export function parseCsv(text: string): string[][] {
-	const clean = text.replace(/^\uFEFF/, '');
-	const header = clean.split('\n', 1)[0];
-	const delimiter = header.split(';').length > header.split(',').length ? ';' : ',';
-	const rows: string[][] = [];
-	let row: string[] = [];
-	let field = '';
-	let quoted = false;
-	for (let i = 0; i < clean.length; i++) {
-		const c = clean[i];
-		if (quoted) {
-			if (c === '"' && clean[i + 1] === '"') field += clean[++i];
-			else if (c === '"') quoted = false;
-			else field += c;
-		} else if (c === '"') quoted = true;
-		else if (c === delimiter) {
-			row.push(field.trim());
-			field = '';
-		} else if (c === '\n') {
-			rows.push([...row, field.trim()]);
-			row = [];
-			field = '';
-		} else if (c !== '\r') field += c;
-	}
-	if (field || row.length) rows.push([...row, field.trim()]);
-	return rows.filter((r) => r.some(Boolean));
 }

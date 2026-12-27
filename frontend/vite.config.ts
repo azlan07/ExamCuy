@@ -19,6 +19,8 @@ export default defineConfig({
 			adapter: adapter({ fallback: 'index.html' })
 		})
 	],
+	// In development the API runs on its own port, but questions hold same-origin media paths.
+	server: { proxy: { '/api/media': process.env.VITE_API_BASE_URL || 'http://localhost:8080' } },
 	// Old school computers: see scripts/legacy-css.js for the CSS half of this.
 	build: { target: ['chrome80', 'firefox78', 'safari13'], cssTarget: ['chrome88', 'firefox78', 'safari14'] }
 });

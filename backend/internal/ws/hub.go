@@ -51,6 +51,7 @@ type Client struct {
 	send   chan []byte
 	userID string
 	examID string
+	device string
 	name   string
 	email  string
 	role   string
@@ -89,7 +90,7 @@ func (h *Hub) FinalizeExpired() {
 	defer cancel()
 
 	rows, err := h.db.Query(ctx, `SELECT p.exam_id, p.user_id FROM exam_participants p JOIN exams e ON e.id = p.exam_id
-		WHERE p.status = 'started' AND NOW() > LEAST(p.started_at + make_interval(mins => e.duration), e.end_time) + $1::interval`, grading.Grace)
+		WHERE p.status = 'started' AND NOW() > `+handler.DeadlineSQL+` + $1::interval`, grading.Grace)
 	if err != nil {
 		log.Printf("deadline monitor: %v", err)
 		return
@@ -149,14 +150,26 @@ func (h *Hub) HandleConnection(c echo.Context) error {
 		send:   make(chan []byte, 256),
 		userID: userID,
 		examID: examID,
+		device: c.QueryParam("device"),
 		name:   name,
 		email:  email,
 		role:   role,
 	}
 
+	var otherDevices []*Client
 	h.mu.Lock()
+	if role == "student" && examID != "" && client.device != "" {
+		for other := range h.clients {
+			if other.userID == userID && other.examID == examID && other.device != "" && other.device != client.device {
+				otherDevices = append(otherDevices, other)
+			}
+		}
+	}
 	h.clients[client] = true
 	h.mu.Unlock()
+	if len(otherDevices) > 0 {
+		go h.replaceDevices(client, otherDevices)
+	}
 
 	// If the client is a student, register/update their IP, UA, and Heartbeat, then broadcast to proctors
 	if role == "student" && examID != "" {
@@ -184,6 +197,7 @@ func (h *Hub) HandleConnection(c echo.Context) error {
 				"userAgent": ua,
 			})
 			h.BroadcastExam(ctx, examID, Message{Type: "student_status", Payload: payload})
+			h.sendTime(ctx, examID, userID, 0)
 		}()
 	}
 
@@ -228,6 +242,34 @@ func (h *Hub) SendToUser(userID string, msg Message) {
 	h.deliver(msg, func(c *Client) bool { return c.userID == userID })
 }
 
+// replaceDevices keeps one device per attempt, so nobody can answer along from another room.
+// The newest one wins: a student who moves to a working computer must not be locked out.
+func (h *Hub) replaceDevices(client *Client, others []*Client) {
+	for _, other := range others {
+		h.reply(other, "session_replaced", map[string]string{"exam_id": client.examID})
+		h.unregister(other)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const message = "Akun siswa membuka ujian ini di perangkat lain; perangkat lama diputus"
+	tag, err := h.db.Exec(ctx, `INSERT INTO audit_logs (exam_id, user_id, event_type, event_data)
+		SELECT exam_id, user_id, 'multi_device', jsonb_build_object('message', $3::text) FROM exam_participants
+		WHERE exam_id::text = $1 AND user_id::text = $2 AND status = 'started'`, client.examID, client.userID, message)
+	if err != nil {
+		log.Printf("multi_device: %v", err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"user_id": client.userID, "exam_id": client.examID, "email": client.email, "name": client.name,
+		"time": time.Now().Format("15:04:05"), "event": message, "type": "warning", "kind": "multi_device",
+	})
+	h.BroadcastExam(ctx, client.examID, Message{Type: "cheat_warning", Payload: payload})
+}
+
 func (h *Hub) reply(c *Client, kind string, payload any) {
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -243,9 +285,13 @@ func (h *Hub) unregister(client *Client) {
 		delete(h.clients, client)
 		close(client.send)
 	}
+	reconnected := false
+	for other := range h.clients {
+		reconnected = reconnected || other.userID == client.userID && other.examID == client.examID
+	}
 	h.mu.Unlock()
 
-	if hasClient && client.role == "student" && client.examID != "" {
+	if hasClient && !reconnected && client.role == "student" && client.examID != "" {
 		payload, _ := json.Marshal(map[string]any{
 			"user_id": client.userID,
 			"exam_id": client.examID,
@@ -326,6 +372,9 @@ func (c *Client) readPump() {
 				}
 				// The client only shows "saved" after this acknowledgement.
 				c.hub.reply(c, "answer_ack", map[string]any{"q_id": payload.QuestionID, "saved": saved})
+				if saved {
+					c.sendProgress()
+				}
 			}
 		}
 	}
@@ -342,7 +391,7 @@ func (c *Client) saveAnswer(questionID string, d model.DetailedStudentAnswer) (b
 	defer tx.Rollback(ctx)
 
 	var open bool
-	err = tx.QueryRow(ctx, `SELECT p.status = 'started' AND NOW() <= LEAST(p.started_at + make_interval(mins => e.duration), e.end_time) + $3::interval
+	err = tx.QueryRow(ctx, `SELECT p.status = 'started' AND NOW() <= `+handler.DeadlineSQL+` + $3::interval
 		FROM exam_participants p JOIN exams e ON e.id = p.exam_id
 		WHERE p.exam_id = $1 AND p.user_id = $2 FOR UPDATE OF p`, c.examID, c.userID, grading.Grace).Scan(&open)
 	if err != nil || !open {

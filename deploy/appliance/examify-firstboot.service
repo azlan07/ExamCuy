@@ -1,0 +1,12 @@
+[Unit]
+Description=cuyexam first boot setup
+After=postgresql.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/examify-bundle/firstboot.sh
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

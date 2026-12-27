@@ -1,14 +1,14 @@
 <script lang="ts">
 	import ExamResult from './ExamResult.svelte';
 	import ExamConfirm from './ExamConfirm.svelte';
+	import RichText from '#lib/components/RichText.svelte';
 	import { parseStored } from '#lib/utils.ts';
 	import { onMount, onDestroy } from 'svelte';
 	import { page } from '$app/state';
 	import { authStore } from '#lib';
 	import { goto, beforeNavigate } from '$app/navigation';
-	import { startProctor, enterFullscreen, fullscreenSupported, isFullscreen, type Verdict } from '#lib/lockdown.ts';
-	import { Clock, ShieldAlert, Activity, Send, ArrowRight, ArrowLeft } from 'lucide-svelte';
-	import * as Alert from '#lib/components/shadcn/ui/alert/index.ts';
+	import { startProctor, enterFullscreen, exitFullscreen, fullscreenSupported, isFullscreen, type Verdict } from '#lib/lockdown.ts';
+	import { Clock, Megaphone, X, ShieldAlert, ArrowRight, ArrowLeft, Eye, EyeOff, LoaderCircle, Maximize } from 'lucide-svelte';
 	import * as AlertDialog from '#lib/components/shadcn/ui/alert-dialog/index.ts';
 	import { Button } from '#lib/components/shadcn/ui/button/index.ts';
 	import { getApiUrl } from '#lib/config.js';
@@ -58,6 +58,42 @@
 		fullscreenSkipped = true;
 		proctor?.report('fullscreen_unavailable');
 	}
+	let strikeCount = $state(0);
+
+	const fontSizes = [1, 1.15, 1.35];
+	let fontSize = $state(Number(localStorage.getItem('cuyexam_font')) || 0);
+	function setFontSize(size: number) {
+		fontSize = size;
+		localStorage.setItem('cuyexam_font', String(size));
+	}
+
+	// Hiding the clock calms some students; the last five minutes are always shown.
+	let timerHidden = $state(false);
+	let lastMinutes = $derived(durationSec <= 300);
+
+	// A half-filled table counts as unanswered, so the student is warned before submitting.
+	const isAnswered = (item: any) => {
+		const value = answers[item.id];
+		if (typeof value === 'string') return value.trim().length > 0;
+		const needed = item.type === 'true_false' ? item.options.length : item.type === 'matching' ? item.match_pairs.length : 1;
+		return !!value && Object.keys(value).length >= needed;
+	};
+	let answeredCount = $derived(questions.filter(isAnswered).length);
+
+	/** What the student would see on paper: the letter, or a tick for written answers. */
+	function answerMark(item: any): string {
+		if (!isAnswered(item)) return '';
+		const index = item.type === 'multiple_choice' ? (item.options ?? []).findIndex((o: any) => o.id === answers[item.id]) : -1;
+		return index >= 0 ? String.fromCharCode(65 + index) : '✓';
+	}
+
+	const escapeXml = (text: string) => text.replace(/[<>&'"]/g, (c) => `&#${c.charCodeAt(0)};`);
+	let watermark = $derived.by(() => {
+		const text = escapeXml(`${authStore.user?.name ?? ''} · ${authStore.user?.email ?? ''}`);
+		const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="170"><text x="0" y="120" transform="rotate(-16 210 85)" font-family="sans-serif" font-size="17" font-weight="600">${text}</text></svg>`;
+		return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+	});
+
 	let proctor: ReturnType<typeof startProctor> | null = null;
 	let submitting = false;
 	let finished = false;
@@ -89,7 +125,6 @@
 		alertDialogOpen = true;
 	}
 
-	let tokenModalOpen = $state(false);
 	let inputToken = $state('');
 
 	// Derived evaluation & completion states
@@ -100,7 +135,7 @@
 	let canOpenExplanation = $derived(
 		!!examResult &&
 		examInfo?.show_result_after !== 'never' &&
-		resultVisibility !== 'never'
+		resultVisibility !== 'score_only'
 	);
 
 	// Keys carry the user id: lab computers are shared.
@@ -137,8 +172,6 @@
 	}
 
 	async function startExamSession(tokenStr?: string) {
-		loading = true;
-		errorMsg = '';
 		try {
 			const res = await authStore.authFetch(getApiUrl(`/api/v1/exams/${examId}/start`), {
 				method: 'POST',
@@ -148,9 +181,7 @@
 			if (!res.ok) {
 				const data = await res.json().catch(() => ({}));
 				if (res.status === 401 && data.message === 'TOKEN_REQUIRED') {
-					tokenModalOpen = true;
-					loading = false;
-					throw new Error('Token ujian diperlukan atau tidak valid');
+					throw new Error('Token salah. Periksa lagi kode dari pengawas.');
 				}
 				throw new Error(data.message || 'Gagal memulai ujian');
 			}
@@ -166,14 +197,10 @@
 			// Initialize WebSocket for this exam
 			authStore.initWebSocket(examId);
 
-			tokenModalOpen = false;
 			isConfirmed = true;
 			startTimers();
 			sessionActive = true;
 			setupAntiCheat();
-		} catch (e: any) {
-			errorMsg = e.message;
-			throw e;
 		} finally {
 			loading = false;
 		}
@@ -185,7 +212,7 @@
 	async function handleConfirmAndStart() {
 		tokenError = '';
 		if (needsToken && !inputToken.trim()) {
-			tokenError = 'Harap masukkan token ujian yang diberikan oleh pengawas!';
+			tokenError = 'Masukkan token dari pengawas dulu.';
 			return;
 		}
 
@@ -195,14 +222,21 @@
 			await startExamSession(inputToken.trim().toUpperCase());
 			isConfirmed = true;
 		} catch (e: any) {
-			tokenError = e.message || 'Gagal memulai ujian. Periksa token atau status ujian.';
+			tokenError = e.message || 'Ujian gagal dimulai. Coba lagi atau hubungi pengawas.';
+			exitFullscreen();
 		} finally {
 			isStartingSession = false;
 		}
 	}
 
+	// On a phone the page may be scrolled down; a new question starts at its top.
+	$effect(() => {
+		void currentQuestionIndex;
+		if (isConfirmed) window.scrollTo(0, 0);
+	});
+
 	onMount(async () => {
-		unsubscribe.push(authStore.onWs('connect', () => syncPending()), authStore.onWs('answer_ack', (ack) => handleAck(ack)), authStore.onWs('force_submit', (data) => handleForceSubmit(data)));
+		unsubscribe.push(authStore.onWs('connect', () => syncPending()), authStore.onWs('answer_ack', (ack) => handleAck(ack)), authStore.onWs('force_submit', (data) => handleForceSubmit(data)), authStore.onWs('session_replaced', handleReplaced), authStore.onWs('time_sync', handleTimeSync), authStore.onWs('announcement', (data) => (announcement = data)));
 
 		const mode = page.url.searchParams.get('mode');
 
@@ -288,6 +322,7 @@
 		timerInterval = setInterval(() => {
 				const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
 				const elapsed = Math.max(0, durationSec - left);
+				if (durationSec > 300 && left <= 300) toast.warning('Sisa waktu 5 menit. Periksa soal yang belum dijawab.', { duration: 10000 });
 				durationSec = left;
 				if (q && q.id && elapsed > 0) {
 					timeSpent[q.id] = (timeSpent[q.id] || 0) + elapsed;
@@ -401,10 +436,11 @@
 	function handleVerdict(verdict: Verdict) {
 		if (finished) return;
 		if (verdict.terminated) return endAsCheating();
+		if (verdict.lockdown) strikeCount = verdict.count;
 		if (verdict.strike && verdict.lockdown) {
 			showDialog(
 				`Peringatan ${verdict.count} dari ${verdict.max}`,
-				`Anda terdeteksi keluar dari halaman ujian dan pengawas sudah diberi tahu. Pada pelanggaran ke-${verdict.max}, ujian ditutup otomatis dan ditandai curang.`,
+				`Anda keluar dari layar ujian dan pengawas sudah diberi tahu. Terlalu lama di luar juga dihitung. Pada pelanggaran ke-${verdict.max}, ujian ditutup dan ditandai curang.`,
 				'Kembali ke Ujian', '', false, () => enterFullscreen()
 			);
 		}
@@ -414,7 +450,7 @@
 		finished = true;
 		stopSession();
 		clearLocal();
-		showDialog('Ujian Ditutup: Terdeteksi Curang', 'Anda keluar dari halaman ujian 3 kali. Jawaban yang tersimpan sudah dikumpulkan. Hubungi pengawas bila ini keliru.', 'Ke Dasbor', '', false, () => goto('/student/dashboard'));
+		showDialog('Ujian Ditutup: Terdeteksi Curang', 'Batas 3 pelanggaran tercapai. Jawaban yang tersimpan sudah dikumpulkan. Hubungi pengawas bila ini keliru.', 'Ke Dasbor', '', false, () => goto('/student/dashboard'));
 	}
 
 	// The browser's back button must not silently leave a locked exam.
@@ -437,6 +473,21 @@
 				sendAnswer(qId);
 			}, 1200)
 		);
+	}
+
+	function toggleOption(qId: string, optionId: string) {
+		const picked: string[] = Array.isArray(answers[qId]) ? answers[qId] : [];
+		handleAnswerChange(qId, picked.includes(optionId) ? picked.filter((id) => id !== optionId) : [...picked, optionId]);
+	}
+
+	let announcement = $state<{ message: string; time: string } | null>(null);
+
+	// The proctor added time, or the connection came back: the server's clock wins.
+	function handleTimeSync(data: { exam_id: string; remaining_sec: number; added_minutes: number }) {
+		if (!sessionActive || data.exam_id !== examId) return;
+		deadline = Date.now() + data.remaining_sec * 1000;
+		durationSec = data.remaining_sec;
+		if (data.added_minutes) toast.success(`Pengawas menambah waktu ${data.added_minutes} menit.`, { duration: 15000 });
 	}
 
 	function handleDoubtChange(qId: string, value: boolean) {
@@ -467,21 +518,29 @@
 		showDialog('Ujian Dikumpulkan Pengawas', data?.reason ?? 'Pengawas telah mengumpulkan ujian Anda.', 'Ke Dasbor', '', false, () => goto('/student/dashboard'));
 	}
 
+	function handleReplaced() {
+		if (!sessionActive || finished) return;
+		stopSession();
+		authStore.closeWebSocket();
+		showDialog('Ujian dibuka di perangkat lain', 'Akun Anda membuka ujian ini di perangkat lain, jadi perangkat ini dihentikan. Pengawas sudah diberi tahu. Jawaban yang tersimpan tetap aman.', 'Ke Dasbor', '', false, () => goto('/student/dashboard'));
+	}
+
 	async function autoSubmit() {
 		// Send at once: the server only accepts late answers for a few seconds.
 		await performSubmit();
 	}
 
 	function handleSubmit() {
+		const empty = questions.length - answeredCount;
+		const unsure = questions.filter((item) => doubtful[item.id]).length;
+		const notes = [empty && `${empty} soal belum dijawab`, unsure && `${unsure} soal masih ragu-ragu`].filter(Boolean).join(' dan ');
 		showDialog(
-			'Kumpulkan Ujian', 
-			'Apakah Anda yakin ingin menyelesaikan ujian ini? Anda tidak akan dapat mengubah jawaban setelah dikumpulkan.', 
-			'Ya, Kumpulkan', 
-			'Batal', 
-			true, 
-			async () => {
-				await performSubmit();
-			}
+			'Kumpulkan ujian?',
+			`${notes ? `Masih ada ${notes}.` : 'Semua soal sudah dijawab.'} Setelah dikumpulkan, jawaban tidak bisa diubah.`,
+			'Ya, Kumpulkan',
+			'Periksa lagi',
+			true,
+			() => performSubmit()
 		);
 	}
 
@@ -537,11 +596,11 @@
 </script>
 
 <svelte:head>
-	<title>Mengerjakan Ujian - Examify</title>
+	<title>{exam?.title || examInfo?.title || 'Ujian'} | cuyexam</title>
 </svelte:head>
 
 <AlertDialog.Root bind:open={alertDialogOpen}>
-	<AlertDialog.Content class="max-w-md">
+	<AlertDialog.Content>
 		<AlertDialog.Header>
 			<AlertDialog.Title>{alertDialogTitle}</AlertDialog.Title>
 			<AlertDialog.Description>{alertDialogDesc}</AlertDialog.Description>
@@ -555,324 +614,238 @@
 	</AlertDialog.Content>
 </AlertDialog.Root>
 
-<div class="space-y-6 w-full py-2">
-	{#if loading}
-		<div class="text-center py-20 text-muted-foreground">Mempersiapkan lembar ujian...</div>
-	{:else if isViewingResult}
+{#if loading}
+	<div class="flex min-h-screen items-center justify-center gap-3 text-sm text-muted-foreground">
+		<LoaderCircle class="h-5 w-5 animate-spin text-primary" /> Menyiapkan lembar ujian...
+	</div>
+{:else if isViewingResult}
+	<div class="mx-auto w-full max-w-5xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
 		<ExamResult {exam} {examResult} {resultQuestions} {resultVisibility} onBack={() => { isViewingResult = false; isConfirmed = false; }} />
-	{:else if errorMsg}
-		<div class="flex items-center justify-center p-6">
-			<Alert.Root variant="destructive" class="max-w-2xl bg-destructive/5">
-				<ShieldAlert class="h-5 w-5" />
-				<Alert.Title>Akses Ditolak</Alert.Title>
-				<Alert.Description class="space-y-4 mt-2">
-					<p>{errorMsg}</p>
-					<Button variant="destructive" size="sm" onclick={() => goto('/student/dashboard')} class="mt-4">
-						Kembali ke Dasbor
-					</Button>
-				</Alert.Description>
-			</Alert.Root>
+	</div>
+{:else if errorMsg}
+	<div class="flex min-h-screen items-center justify-center p-6">
+		<div role="alert" class="w-full max-w-md rounded-3xl border border-border bg-card p-8 text-center shadow-sm">
+			<ShieldAlert class="mx-auto h-9 w-9 text-destructive" />
+			<h1 class="mt-4 text-xl font-bold">Ujian tidak bisa dibuka</h1>
+			<p class="mt-2 text-sm text-muted-foreground">{errorMsg}</p>
+			<Button class="mt-6 w-full" onclick={() => goto('/student/dashboard')}>Kembali ke dasbor</Button>
 		</div>
-	{:else if !isConfirmed}
-		<ExamConfirm {examId} {examInfo} {examResult} {resultQuestions} {isLimitReached} {needsToken} {canOpenExplanation} {tokenError} {isStartingSession} bind:inputToken
-			onStart={handleConfirmAndStart} onExplain={() => { isViewingResult = true; isConfirmed = true; }} />
-	{:else}
-		{#if !authStore.wsConnected || !authStore.backendConnected}
-			<div class="bg-amber-500/15 border border-amber-500/30 text-amber-900 dark:text-amber-200 px-4 py-3 rounded-2xl text-xs flex items-center justify-between shadow-sm animate-pulse">
-				<div class="flex items-center space-x-2.5">
-					<Activity class="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
-					<span><strong>Koneksi Jaringan Terputus:</strong> Jawaban Anda tetap tersimpan otomatis di perangkat dan akan disinkronkan ke server saat jaringan kembali pulih.</span>
-				</div>
-				<span class="text-xs font-mono font-bold bg-amber-500/20 px-2.5 py-1 rounded-lg">Terputus</span>
-			</div>
-		{/if}
-
-		<!-- Header Banner -->
-		<div class="bg-card border border-border rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-sm sticky top-4 z-10">
-			<div>
-				<h1 class="text-xl font-bold text-foreground">{exam.title}</h1>
-				<div class="text-xs text-muted-foreground flex items-center space-x-4 mt-2">
-					<div class="flex items-center space-x-1">
-						<Clock class="h-3.5 w-3.5" />
-
-						<span
-							class="font-mono text-sm font-bold {durationSec < 300 ? 'text-red-500 animate-pulse' : 'text-primary'}"
-						>{formatTime(durationSec)}</span>
-					</div>
-
-					<div
-						role="status"
-						class="flex items-center space-x-1.5 bg-muted/40 px-3 py-1.5 rounded-lg border border-border"
-					>
-						<span
-							class="h-2 w-2 rounded-full {localSyncStatus === 'synced'
-								? 'bg-emerald-500'
-								: localSyncStatus === 'offline' ? 'bg-red-500' : 'bg-amber-500 animate-pulse'}"
-						></span>
-
-						<span>
-							{localSyncStatus === 'synced'
-								? 'Tersimpan di server'
-								: localSyncStatus === 'offline' ? 'Hanya di perangkat ini' : 'Menyimpan...'}
-						</span>
-					</div>
-				</div>
-			</div>
-			
-			<div class="flex items-center space-x-3">
-				<!-- Backend Connection status -->
-				<div class="flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-muted/65 border border-border">
-					<span class="relative flex h-2 w-2">
-						{#if authStore.backendConnected}
-							<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-							<span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-						{:else}
-							<span class="relative inline-flex rounded-full h-2 w-2 bg-rose-500"></span>
-						{/if}
-					</span>
-					<span class={authStore.backendConnected ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}>
-						{authStore.backendConnected ? 'Connected' : 'Disconnected'}
-					</span>
+	</div>
+{:else if !isConfirmed}
+	<ExamConfirm {examInfo} {examResult} {resultQuestions} {isLimitReached} {needsToken} {canOpenExplanation} {tokenError} {isStartingSession} bind:inputToken
+		onStart={handleConfirmAndStart} onExplain={() => { isViewingResult = true; isConfirmed = true; }} />
+{:else}
+	<!-- print:hidden: a printed exam is a leaked exam. -->
+	<div class="flex min-h-screen flex-col pb-20 lg:pb-0 print:hidden {lockdown ? 'select-none' : ''}" style="--question-size: {fontSizes[fontSize]}rem">
+		<header class="sticky top-0 z-20 border-b border-border bg-card">
+			<div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6">
+				<div class="min-w-0 flex-1">
+					<h1 class="truncate text-base font-bold sm:text-lg">{exam.title}</h1>
+					<p role="status" class="flex items-center gap-1.5 text-xs text-muted-foreground">
+						<span class="h-1.5 w-1.5 rounded-full {localSyncStatus === 'synced' ? 'bg-emerald-600' : localSyncStatus === 'offline' ? 'bg-destructive' : 'bg-amber-500'}"></span>
+						{localSyncStatus === 'synced' ? 'Tersimpan di server' : localSyncStatus === 'offline' ? 'Tersimpan di perangkat ini' : 'Menyimpan...'}
+						{#if strikeCount}<span class="ml-2 font-semibold text-destructive">Pelanggaran {strikeCount} dari 3</span>{/if}
+					</p>
 				</div>
 
-				<button onclick={handleSubmit} class="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition-all shadow-lg flex items-center space-x-2">
-					<Send class="h-4 w-4" />
-					<span>Kumpulkan Ujian</span>
-				</button>
-			</div>
-		</div>
-
-		<div class="grid grid-cols-1 lg:grid-cols-4 gap-6">
-			<!-- Main Content -->
-			<div class="lg:col-span-3">
-				<div class="bg-card border border-border rounded-2xl p-6 shadow-sm space-y-6">
-					
-					<div class="flex items-center justify-between border-b border-border pb-4">
-						<span class="text-xs font-bold text-primary uppercase tracking-wider">Pertanyaan {currentQuestionIndex + 1} dari {questions.length}</span>
-						<span class="text-xs text-muted-foreground">{q.points} Poin</span>
-					</div>
-
-					<div class="bg-muted/40 p-5 rounded-xl border border-border space-y-4">
-						{#if q.title}
-							<h3 class="font-bold text-sm text-foreground">{q.title}</h3>
-						{/if}
-						<div class="text-sm text-foreground html-content prose prose-sm dark:prose-invert">
-							{@html q.content}
-										{#if q.explanation}
-											<div class="mt-2 text-xs text-muted-foreground border-l-4 border-primary pl-3 html-content"><strong>Pembahasan:</strong> {@html q.explanation}</div>
-										{/if}
-						</div>
-					</div>
-
-					<!-- Question Types -->
-					<div class="space-y-4">
-						{#if q.type === 'multiple_choice'}
-							{#if q.options && q.options.length > 0}
-								<div class="grid grid-cols-1 gap-3">
-									{#each q.options as option, optIdx}
-										<button 
-											onclick={() => handleAnswerChange(q.id, option.id)}
-											aria-pressed={answers[q.id] === option.id}
-											class="w-full p-4 border rounded-2xl text-left text-sm transition-all duration-200 cursor-pointer flex items-center justify-between
-												{answers[q.id] === option.id 
-													? 'bg-primary/10 border-primary text-primary shadow-sm ring-2 ring-primary/20' 
-													: 'bg-card border-border hover:bg-muted/40 text-foreground'}">
-											<div class="flex items-center space-x-3.5">
-												<span class="font-bold border border-current rounded-xl h-7 w-7 flex items-center justify-center text-xs shrink-0
-													{answers[q.id] === option.id ? 'bg-primary text-primary-foreground border-primary' : 'bg-muted/50'}">
-													{String.fromCharCode(65 + optIdx)}
-												</span>
-												<span class="html-content prose prose-sm dark:prose-invert">{@html option.text}</span>
-											</div>
-											{#if answers[q.id] === option.id}
-												<span class="h-3 w-3 rounded-full bg-primary ring-4 ring-primary/20 shrink-0"></span>
-											{/if}
-										</button>
-									{/each}
-								</div>
-							{:else}
-								<div class="p-5 rounded-2xl border border-dashed border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs flex items-center gap-3">
-									<ShieldAlert class="h-5 w-5 shrink-0 text-amber-600" />
-									<span>Pilihan jawaban (ABCD) untuk butir soal ini belum tersedia atau sedang disiapkan oleh pengawas.</span>
-								</div>
-							{/if}
-						
-						{:else if q.type === 'essay' || q.type === 'short_answer'}
-							<textarea 
-								class="w-full min-h-[200px] p-4 rounded-xl border border-border bg-muted/20 text-foreground text-sm focus:ring-2 focus:ring-primary focus:outline-none" 
-								placeholder="Ketik jawaban Anda di sini..."
-								value={answers[q.id] || ''}
-								oninput={(e) => handleAnswerChange(q.id, e.currentTarget.value)}
-							></textarea>
-						
-						{:else if q.type === 'matching'}
-							<div class="space-y-4">
-								<p class="text-xs text-muted-foreground">Pilih pasangan yang tepat untuk setiap item di bawah ini:</p>
-								{#each q.match_pairs as pair}
-									<div class="flex items-center justify-between bg-muted/20 p-3 rounded-lg border border-border gap-4">
-										<span class="text-sm font-medium w-1/2 break-words">{@html pair.left_text}</span>
-										<select 
-											aria-label="Pasangan untuk {pair.left_text}"
-											class="w-1/2 min-w-0 p-2 rounded border border-border bg-card text-sm"
-											value={answers[q.id]?.[pair.left_text] || ''}
-											onchange={(e) => {
-												const val = e.currentTarget.value;
-												const current = answers[q.id] || {};
-												current[pair.left_text] = val;
-												handleAnswerChange(q.id, current);
-											}}
-										>
-											<option value="" disabled selected>-- Pilih Pasangan --</option>
-											<!-- Use the shuffled match pairs' right text -->
-											{#each q.match_pairs as optPair}
-												<option value={optPair.right_text}>{optPair.right_text}</option>
-											{/each}
-										</select>
-									</div>
-								{/each}
-							</div>
-						{/if}
-					</div>
-
-					<!-- Navigation buttons -->
-					<div class="flex flex-wrap justify-between items-center gap-3 pt-6 border-t border-border mt-8">
-						<button 
-							onclick={() => currentQuestionIndex = Math.max(0, currentQuestionIndex - 1)}
-							disabled={currentQuestionIndex === 0}
-							class="px-5 py-2.5 rounded-xl bg-muted border border-border hover:bg-muted/80 text-foreground text-sm font-semibold disabled:opacity-40 transition-all cursor-pointer">
-							Sebelumnya
-						</button>
-
-						<label class="flex items-center space-x-2 cursor-pointer bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 px-4 py-2 rounded-xl font-bold text-sm transition-all">
-							<input type="checkbox" 
-								checked={doubtful[q.id] || false}
-								onchange={(e) => handleDoubtChange(q.id, e.currentTarget.checked)}
-								class="accent-amber-500 h-4 w-4 rounded border-amber-500 focus:ring-amber-500 cursor-pointer" />
-							<span>Ragu-ragu</span>
-						</label>
-
-						<button 
-							onclick={() => currentQuestionIndex = Math.min(questions.length - 1, currentQuestionIndex + 1)}
-							disabled={currentQuestionIndex === questions.length - 1}
-							class="px-5 py-2.5 rounded-xl bg-muted border border-border hover:bg-muted/80 text-foreground text-sm font-semibold disabled:opacity-40 transition-all cursor-pointer">
-							Selanjutnya
-						</button>
-					</div>
-
-				</div>
-			</div>
-
-			<!-- Sidebar -->
-			<div class="lg:col-span-1 space-y-6">
-				<div class="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-4">
-					<h3 class="text-xs font-bold uppercase tracking-wider border-b border-border pb-3">Navigasi Soal</h3>
-					<div class="grid grid-cols-5 gap-2">
-						{#each questions as q, i}
-							<button 
-								onclick={() => currentQuestionIndex = i}
-								class="aspect-square text-xs font-bold rounded-lg flex items-center justify-center transition-all border relative overflow-hidden
-									{currentQuestionIndex === i 
-										? 'bg-primary text-primary-foreground border-primary shadow-md' 
-										: answers[q.id] && (typeof answers[q.id] === 'string' ? answers[q.id].length > 0 : Object.keys(answers[q.id]).length > 0)
-											? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30' 
-											: 'bg-muted/40 text-foreground border-border hover:bg-muted/80'}">
-								{#if doubtful[q.id]}
-									<div class="absolute top-0 right-0 w-0 h-0 border-t-[14px] border-l-[14px] border-t-amber-500 border-l-transparent"></div>
-								{/if}
-								{i + 1}
-							</button>
+				<div class="order-3 flex w-full items-center justify-between gap-3 sm:order-none sm:w-auto">
+					<div class="flex items-center rounded-xl border border-border" role="group" aria-label="Ukuran huruf soal">
+						{#each ['kecil', 'sedang', 'besar'] as label, i}
+							<button aria-label="Huruf {label}" aria-pressed={fontSize === i} onclick={() => setFontSize(i)}
+								class="h-9 w-9 rounded-lg font-semibold transition-ui {['text-xs', 'text-sm', 'text-lg'][i]} {fontSize === i ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'}">A</button>
 						{/each}
 					</div>
 
-					<div
-						class="pt-4 border-t border-border space-y-2 text-xs"
-					>
-						<div class="flex items-center space-x-2">
-							<span
-								class="w-3 h-3 rounded bg-emerald-500/10 border border-emerald-500/30"
-							></span><span>Sudah Dijawab</span>
-						</div>
-
-						<div class="flex items-center space-x-2">
-							<div
-								class="w-3 h-3 border border-border rounded relative overflow-hidden bg-muted/30"
-							>
-								<div
-									class="absolute top-0 right-0 w-0 h-0 border-t-[8px] border-l-[8px] border-t-amber-500 border-l-transparent"
-								></div>
-							</div>
-
-							<span>Ragu-ragu</span>
-						</div>
-						<div class="flex items-center space-x-2"><span class="w-3 h-3 rounded bg-muted/30 border border-border"></span><span>Belum Dijawab</span></div>
-						<div class="flex items-center space-x-2"><span class="w-3 h-3 rounded bg-primary border border-primary"></span><span>Posisi Saat Ini</span></div>
+					<div class="flex items-center gap-1 rounded-xl py-1 pr-1 pl-3 {lastMinutes ? 'bg-destructive/10 text-destructive' : 'bg-muted'}">
+						<Clock class="h-4 w-4" />
+						<span class="min-w-[5.2rem] text-center text-lg font-bold tabular-nums" aria-label="Sisa waktu">{timerHidden && !lastMinutes ? '••:••' : formatTime(durationSec)}</span>
+						<button aria-label={timerHidden ? 'Tampilkan sisa waktu' : 'Sembunyikan sisa waktu'} disabled={lastMinutes} onclick={() => (timerHidden = !timerHidden)}
+							class="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-ui hover:text-foreground disabled:invisible">
+							{#if timerHidden}<Eye class="h-4 w-4" />{:else}<EyeOff class="h-4 w-4" />{/if}
+						</button>
 					</div>
 				</div>
 
-				<div class="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-3">
-					<h3 class="text-xs font-bold uppercase tracking-wider text-primary flex items-center">
-						<ShieldAlert class="h-4 w-4 mr-1.5" />
-						<span>Pengawasan Aktif</span>
-					</h3>
-					<p class="text-xs text-muted-foreground">
-						{lockdown
-							? 'Mode terkunci: keluar dari layar ujian 3 kali menutup ujian dan menandai Anda curang.'
-							: 'Perpindahan tab dan aplikasi dicatat serta dilaporkan ke pengawas.'}
-					</p>
-				</div>
+				<button onclick={handleSubmit} class="h-10 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground transition-ui hover:bg-primary/90 sm:px-5">
+					<span class="sm:hidden" aria-hidden="true">Kumpulkan</span><span class="sr-only sm:not-sr-only">Kumpulkan Ujian</span>
+				</button>
 			</div>
-		</div>
-	{/if}
-</div>
-
-{#if needsFullscreen && !alertDialogOpen}
-	<div class="fixed inset-0 z-40 flex items-center justify-center bg-background p-6" role="alertdialog" aria-modal="true" aria-label="Kembali ke layar penuh">
-		<div class="max-w-sm text-center space-y-4">
-			<ShieldAlert class="w-10 h-10 text-destructive mx-auto" />
-			<h2 class="text-lg font-bold">Ujian harus layar penuh</h2>
-			<p class="text-sm text-muted-foreground">Soal disembunyikan sampai Anda kembali ke layar penuh.</p>
-			<button onclick={retryFullscreen} class="w-full py-3 rounded-xl bg-primary text-primary-foreground font-semibold cursor-pointer">Masuk Layar Penuh</button>
-			{#if fullscreenRefused}
-				<p class="text-sm text-muted-foreground">Browser ini menolak layar penuh. Anda boleh lanjut; pengawas diberi tahu.</p>
-				<button onclick={skipFullscreen} class="w-full py-3 rounded-xl border border-border font-semibold cursor-pointer">Lanjutkan Tanpa Layar Penuh</button>
+			{#if !authStore.wsConnected || !authStore.backendConnected}
+				<p role="status" class="bg-amber-500/15 px-4 py-2 text-center text-xs font-medium text-amber-900 dark:text-amber-200">
+					Jaringan terputus. Teruskan mengerjakan: jawaban tersimpan di perangkat ini dan dikirim begitu tersambung lagi.
+				</p>
 			{/if}
+			{#if announcement}
+				<div role="alert" class="border-t border-border bg-primary/10">
+					<div class="mx-auto flex max-w-7xl animate-fade-in items-start gap-3 px-4 py-2.5 sm:px-6">
+						<Megaphone class="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+						<p class="min-w-0 flex-1 text-sm break-words"><span class="font-semibold">Pengumuman pengawas, {announcement.time}.</span> {announcement.message}</p>
+						<button aria-label="Tutup pengumuman" onclick={() => (announcement = null)} class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-ui hover:bg-card hover:text-foreground"><X class="h-4 w-4" /></button>
+					</div>
+				</div>
+			{/if}
+		</header>
+
+		<div class="mx-auto grid w-full max-w-7xl flex-1 items-start gap-5 px-4 py-5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+			<section class="relative overflow-hidden rounded-3xl border border-border bg-card shadow-sm" aria-label="Soal">
+				<!-- The student's name across the question: a leaked photo shows who took it. -->
+				<div class="pointer-events-none absolute inset-0 z-10 opacity-[0.055] dark:opacity-[0.08] dark:invert" style="background-image: {watermark}" aria-hidden="true"></div>
+
+				{#key q.id}
+					<div class="animate-fade-in p-5 sm:p-8">
+						<div class="flex items-baseline justify-between gap-4">
+							<h2 class="text-sm font-semibold text-primary">Pertanyaan {currentQuestionIndex + 1} dari {questions.length}</h2>
+							<span class="text-xs text-muted-foreground">{q.points} poin</span>
+						</div>
+
+						{#if q.title}<h3 class="mt-4 font-semibold">{q.title}</h3>{/if}
+						<RichText html={q.content} class="prose mt-4 max-w-[70ch] dark:prose-invert" />
+
+						<div class="mt-7">
+							{#if q.type === 'multiple_choice' || q.type === 'multiple_response'}
+								{@const multiple = q.type === 'multiple_response'}
+								{#if multiple}<p class="mb-3 text-sm text-muted-foreground">Jawaban benar bisa lebih dari satu. Pilihan yang salah mengurangi poin soal ini.</p>{/if}
+								{#if q.options && q.options.length > 0}
+									<div class="grid gap-2.5">
+										{#each q.options as option, optIdx (option.id)}
+											{@const picked = multiple ? !!answers[q.id]?.includes(option.id) : answers[q.id] === option.id}
+											<button onclick={() => (multiple ? toggleOption(q.id, option.id) : handleAnswerChange(q.id, option.id))} aria-pressed={picked}
+												class="flex w-full items-center gap-4 rounded-2xl border px-4 py-3 text-left transition-ui {picked ? 'border-primary bg-primary/8' : 'border-border hover:border-primary/50 hover:bg-muted/50'}">
+												<span class="bubble h-9 w-9 text-sm {multiple ? 'rounded-lg' : ''}" data-filled={picked}>{String.fromCharCode(65 + optIdx)}</span>
+												<RichText as="span" html={option.text} class="prose min-w-0 flex-1 dark:prose-invert" />
+											</button>
+										{/each}
+									</div>
+								{:else}
+									<p class="rounded-2xl bg-amber-500/10 p-4 text-sm text-amber-700 dark:text-amber-300">Pilihan jawaban soal ini belum tersedia. Beri tahu pengawas.</p>
+								{/if}
+
+							{:else if q.type === 'true_false'}
+								<p class="mb-3 text-sm text-muted-foreground">Tentukan benar atau salah untuk setiap pernyataan.</p>
+								<div class="divide-y divide-border rounded-2xl border border-border">
+									{#each q.options as option, n (option.id)}
+										<div class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-6">
+											<RichText as="span" html={option.text} class="min-w-0 flex-1 break-words" />
+											<div class="flex shrink-0 gap-2" role="group" aria-label="Pernyataan {n + 1}">
+												{#each [[true, 'Benar'], [false, 'Salah']] as [value, label]}
+													{@const picked = answers[q.id]?.[option.id] === value}
+													<button aria-pressed={picked} onclick={() => handleAnswerChange(q.id, { ...answers[q.id], [option.id]: value })}
+														class="flex h-11 flex-1 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-semibold transition-ui sm:flex-none {picked ? 'border-primary bg-primary/8 text-primary' : 'border-border hover:border-primary/50 hover:bg-muted/50'}">
+														<span class="bubble h-6 w-6 text-xs" data-filled={picked}>{String(label)[0]}</span>{label}
+													</button>
+												{/each}
+											</div>
+										</div>
+									{/each}
+								</div>
+
+							{:else if q.type === 'essay' || q.type === 'short_answer'}
+								<textarea aria-label="Jawaban"
+									class="w-full rounded-2xl border border-input bg-background p-4 leading-relaxed transition-ui select-text focus:border-primary {q.type === 'essay' ? 'min-h-[220px]' : 'min-h-[88px]'}"
+									style="font-size: var(--question-size)"
+									placeholder="Ketik jawaban di sini"
+									spellcheck="false" autocomplete="off"
+									value={answers[q.id] || ''}
+									oninput={(e) => handleAnswerChange(q.id, e.currentTarget.value)}
+								></textarea>
+
+							{:else if q.type === 'matching'}
+								<p class="mb-3 text-sm text-muted-foreground">Pilih pasangan yang tepat untuk setiap baris.</p>
+								<div class="divide-y divide-border rounded-2xl border border-border">
+									{#each q.match_pairs as pair}
+										<div class="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:gap-4 sm:px-4">
+											<RichText as="span" html={pair.left_text} class="font-medium break-words sm:w-1/2" />
+											<select aria-label="Pasangan untuk {pair.left_text}"
+												class="h-11 min-w-0 rounded-xl border bg-card px-3 text-sm sm:w-1/2 {answers[q.id]?.[pair.left_text] ? 'border-primary font-semibold' : 'border-input'}"
+												value={answers[q.id]?.[pair.left_text] || ''}
+												onchange={(e) => {
+													const val = e.currentTarget.value;
+													const current = answers[q.id] || {};
+													current[pair.left_text] = val;
+													handleAnswerChange(q.id, current);
+												}}>
+												<option value="" disabled selected>Pilih pasangan</option>
+												<!-- Use the shuffled match pairs' right text -->
+												{#each q.match_pairs as optPair}
+													<option value={optPair.right_text}>{optPair.right_text}</option>
+												{/each}
+											</select>
+										</div>
+									{/each}
+								</div>
+							{/if}
+						</div>
+					</div>
+				{/key}
+
+				<!-- On phones this bar stays under the thumb. -->
+				<div class="fixed inset-x-0 bottom-0 z-20 flex items-center justify-between gap-2 border-t border-border bg-card p-3 lg:static lg:px-8 lg:py-4">
+					<button onclick={() => (currentQuestionIndex = Math.max(0, currentQuestionIndex - 1))} disabled={currentQuestionIndex === 0}
+						class="flex h-11 items-center gap-2 rounded-xl border border-border px-3 text-sm font-semibold transition-ui hover:bg-muted disabled:opacity-40 sm:px-4">
+						<ArrowLeft class="h-4 w-4" /><span class="sr-only sm:not-sr-only">Sebelumnya</span>
+					</button>
+					<label class="flex h-11 cursor-pointer items-center gap-2.5 rounded-xl px-4 text-sm font-semibold transition-ui {doubtful[q.id] ? 'bg-amber-400 text-amber-950' : 'bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300'}">
+						<input type="checkbox" checked={doubtful[q.id] || false} onchange={(e) => handleDoubtChange(q.id, e.currentTarget.checked)} class="h-4 w-4 accent-amber-700" />
+						<span>Ragu-ragu</span>
+					</label>
+					{#if currentQuestionIndex < questions.length - 1}
+						<button onclick={() => (currentQuestionIndex = Math.min(questions.length - 1, currentQuestionIndex + 1))}
+							class="flex h-11 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground transition-ui hover:bg-primary/90">
+							Selanjutnya <ArrowRight class="h-4 w-4" />
+						</button>
+					{:else}
+						<button onclick={handleSubmit} class="flex h-11 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground transition-ui hover:bg-primary/90">Selesai</button>
+					{/if}
+				</div>
+			</section>
+
+			<aside class="rounded-3xl border border-border bg-card p-5 shadow-sm lg:sticky lg:top-22">
+				<div class="flex items-baseline justify-between">
+					<h2 class="text-sm font-semibold">Navigasi soal</h2>
+					<span class="text-xs tabular-nums text-muted-foreground">{answeredCount} dari {questions.length} terjawab</span>
+				</div>
+				<div class="mt-3 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+					<div class="h-full w-full origin-left rounded-full bg-primary transition-transform duration-300 ease-out" style="transform: scaleX({questions.length ? answeredCount / questions.length : 0})"></div>
+				</div>
+
+				<div class="mt-4 grid max-h-[calc(100vh-19rem)] min-h-[3.5rem] grid-cols-6 gap-1.5 overflow-y-auto p-0.5 sm:grid-cols-8 lg:grid-cols-5">
+					{#each questions as item, i (item.id)}
+						{@const mark = answerMark(item)}
+						<button onclick={() => (currentQuestionIndex = i)} aria-current={currentQuestionIndex === i ? 'step' : undefined}
+							aria-label="Soal {i + 1}, {mark ? 'sudah dijawab' : 'belum dijawab'}{doubtful[item.id] ? ', ragu-ragu' : ''}"
+							class="flex flex-col items-center gap-1 rounded-xl py-1.5 transition-ui {doubtful[item.id] ? 'bg-amber-400/35 dark:bg-amber-400/25' : 'hover:bg-muted'} {currentQuestionIndex === i ? 'ring-2 ring-primary' : ''}">
+							<span class="text-xs font-semibold tabular-nums">{i + 1}</span>
+							<span class="bubble h-6 w-6 text-[0.7rem]" data-filled={!!mark}>{mark}</span>
+						</button>
+					{/each}
+				</div>
+
+				<div class="mt-4 flex flex-wrap gap-x-4 gap-y-2 border-t border-border pt-4 text-xs text-muted-foreground">
+					<span class="flex items-center gap-1.5"><span class="bubble h-3.5 w-3.5" data-filled="true"></span> Terjawab</span>
+					<span class="flex items-center gap-1.5"><span class="bubble h-3.5 w-3.5"></span> Belum</span>
+					<span class="flex items-center gap-1.5"><span class="h-3.5 w-3.5 rounded bg-amber-400"></span> Ragu</span>
+				</div>
+				<p class="mt-4 text-xs leading-relaxed text-muted-foreground">
+					{lockdown
+						? 'Ujian terkunci. Keluar dari layar ini 3 kali, atau pergi terlalu lama, menutup ujian dan menandai Anda curang.'
+						: 'Perpindahan tab dan aplikasi dicatat dan terlihat oleh pengawas.'}
+				</p>
+			</aside>
 		</div>
 	</div>
 {/if}
 
-{#if tokenModalOpen}
-	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-		<div class="bg-card rounded-2xl p-8 max-w-md w-full shadow-2xl border border-border">
-			<h2 class="text-xl font-bold text-foreground mb-2 flex items-center gap-2">
-				<ShieldAlert class="w-5 h-5 text-primary" /> Token Diperlukan
-			</h2>
-			<p class="text-sm text-muted-foreground mb-6">Ujian ini dilindungi. Silakan masukkan token akses yang diberikan oleh guru Anda untuk memulai.</p>
-			
-			<div class="space-y-4">
-				<div>
-					<label for="token-input" class="block text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1.5">Token Ujian</label>
-					<input 
-						id="token-input"
-						type="text" 
-						bind:value={inputToken} 
-						placeholder="Contoh: AB12CD" 
-						class="w-full px-4 py-3 rounded-xl border border-input bg-background text-foreground tracking-widest uppercase font-mono text-center focus:outline-none focus:ring-2 focus:ring-primary/50 transition-shadow"
-						autocomplete="off"
-					/>
-				</div>
-				<button 
-					onclick={() => { if (examInfo?.lockdown) enterFullscreen(); startExamSession(inputToken.toUpperCase()); }}
-					disabled={loading || !inputToken}
-					class="w-full py-3 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-md transition-all disabled:opacity-50 disabled:cursor-not-allowed">
-					{loading ? 'Memverifikasi...' : 'Mulai Ujian'}
-				</button>
-				<button 
-					type="button"
-					onclick={() => { tokenModalOpen = false; goto('/student/dashboard'); }}
-					class="w-full py-2.5 rounded-xl bg-muted border border-border hover:bg-muted/80 text-foreground font-semibold text-xs transition-all cursor-pointer">
-					Batal & Kembali ke Dasbor
-				</button>
-			</div>
+{#if needsFullscreen && !alertDialogOpen}
+	<div class="fixed inset-0 z-40 flex items-center justify-center bg-background p-6" role="alertdialog" aria-modal="true" aria-label="Kembali ke layar penuh">
+		<div class="w-full max-w-sm text-center">
+			<Maximize class="mx-auto h-10 w-10 text-primary" />
+			<h2 class="mt-4 text-xl font-bold">Ujian harus layar penuh</h2>
+			<p class="mt-2 text-sm text-muted-foreground">Soal disembunyikan sampai Anda kembali ke layar penuh.</p>
+			<Button size="lg" class="mt-6 w-full" onclick={retryFullscreen}>Masuk Layar Penuh</Button>
+			{#if fullscreenRefused}
+				<p class="mt-5 text-sm text-muted-foreground">Browser ini menolak layar penuh. Anda boleh lanjut; pengawas diberi tahu.</p>
+				<Button size="lg" variant="outline" class="mt-3 w-full" onclick={skipFullscreen}>Lanjutkan Tanpa Layar Penuh</Button>
+			{/if}
 		</div>
 	</div>
 {/if}
