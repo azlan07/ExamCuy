@@ -74,7 +74,7 @@ func (h *QuestionHandler) Create(c echo.Context) error {
 	return h.save(c, req)
 }
 
-var questionTypes = map[string]bool{"multiple_choice": true, "essay": true, "matching": true, "short_answer": true}
+var questionTypes = map[string]bool{"multiple_choice": true, "multiple_response": true, "true_false": true, "essay": true, "matching": true, "short_answer": true}
 
 func validateQuestion(req *CreateQuestionRequest) error {
 	bad := func(msg string) error { return echo.NewHTTPError(http.StatusBadRequest, msg) }
@@ -108,6 +108,10 @@ func validateQuestion(req *CreateQuestionRequest) error {
 	switch {
 	case req.Type == "multiple_choice" && (filled < 2 || correct != 1):
 		return bad("pilihan ganda butuh minimal 2 opsi dan tepat 1 kunci")
+	case req.Type == "multiple_response" && (filled < 2 || correct < 1):
+		return bad("pilihan ganda kompleks butuh minimal 2 opsi dan minimal 1 kunci")
+	case req.Type == "true_false" && filled < 1:
+		return bad("soal benar salah butuh minimal 1 pernyataan")
 	case req.Type == "short_answer" && correct < 1:
 		return bad("isian singkat butuh kunci jawaban")
 	case req.Type == "matching" && pairs < 2:
@@ -203,7 +207,8 @@ func (h *QuestionHandler) save(c echo.Context, req CreateQuestionRequest) error 
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 
-	if req.Type == "multiple_choice" || req.Type == "short_answer" {
+	switch req.Type {
+	case "multiple_choice", "multiple_response", "true_false", "short_answer":
 		for i, opt := range req.Options {
 			if strings.TrimSpace(opt.Text) == "" {
 				continue
@@ -216,7 +221,7 @@ func (h *QuestionHandler) save(c echo.Context, req CreateQuestionRequest) error 
 				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 			}
 		}
-	} else if req.Type == "matching" {
+	case "matching":
 		for i, pair := range req.Pairs {
 			if strings.TrimSpace(pair.LeftText) == "" || strings.TrimSpace(pair.RightText) == "" {
 				continue

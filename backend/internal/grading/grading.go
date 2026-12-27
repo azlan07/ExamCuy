@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"html"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -49,8 +50,9 @@ func Scale(raw, maxRaw, maxGrade, passing int) Result {
 type question struct {
 	kind   string
 	points int
-	key    string // multiple_choice: option id; short_answer: key text
-	pairs  map[string]string
+	// Option id to "is this option (or statement) correct"; short_answer: accepted text, normalized.
+	options map[string]bool
+	pairs   map[string]string
 }
 
 func normalize(s string) string {
@@ -64,13 +66,49 @@ func score(q question, answer string) int {
 	}
 	switch q.kind {
 	case "multiple_choice":
-		if q.key != "" && text == q.key {
+		if q.options[text] {
 			return q.points
 		}
 	case "short_answer":
-		if q.key != "" && normalize(text) == normalize(q.key) {
+		if q.options[normalize(text)] {
 			return q.points
 		}
+	case "multiple_response":
+		var picked []string
+		if json.Unmarshal([]byte(answer), &picked) != nil {
+			return 0
+		}
+		slices.Sort(picked)
+		// A wrong pick cancels a right one, so ticking everything earns nothing extra.
+		net, keys := 0, 0
+		for _, id := range slices.Compact(picked) {
+			if q.options[id] {
+				net++
+			} else {
+				net--
+			}
+		}
+		for _, correct := range q.options {
+			if correct {
+				keys++
+			}
+		}
+		if net <= 0 || keys == 0 {
+			return 0
+		}
+		return q.points * net / keys
+	case "true_false":
+		var got map[string]bool
+		if json.Unmarshal([]byte(answer), &got) != nil || len(q.options) == 0 {
+			return 0
+		}
+		right := 0
+		for id, correct := range q.options {
+			if said, ok := got[id]; ok && said == correct {
+				right++
+			}
+		}
+		return q.points * right / len(q.options)
 	case "matching":
 		var got map[string]string
 		if json.Unmarshal([]byte(answer), &got) != nil || len(q.pairs) == 0 {
@@ -100,7 +138,7 @@ func Grade(ctx context.Context, tx pgx.Tx, examID, userID string) (Result, error
 	}
 	for rows.Next() {
 		var id string
-		q := &question{pairs: map[string]string{}}
+		q := &question{options: map[string]bool{}, pairs: map[string]string{}}
 		if err := rows.Scan(&id, &q.kind, &q.points); err != nil {
 			rows.Close()
 			return none, err
@@ -112,22 +150,23 @@ func Grade(ctx context.Context, tx pgx.Tx, examID, userID string) (Result, error
 		return none, err
 	}
 
-	rows, err = tx.Query(ctx, `SELECT o.question_id, o.id::text, o.text FROM options o
-		JOIN exam_questions eq ON eq.question_id = o.question_id WHERE eq.exam_id = $1 AND o.is_correct`, examID)
+	rows, err = tx.Query(ctx, `SELECT o.question_id, o.id::text, o.text, o.is_correct FROM options o
+		JOIN exam_questions eq ON eq.question_id = o.question_id WHERE eq.exam_id = $1`, examID)
 	if err != nil {
 		return none, err
 	}
 	for rows.Next() {
 		var qID, optID, text string
-		if err := rows.Scan(&qID, &optID, &text); err != nil {
+		var correct bool
+		if err := rows.Scan(&qID, &optID, &text, &correct); err != nil {
 			rows.Close()
 			return none, err
 		}
 		if q := questions[qID]; q != nil {
-			q.key = optID
 			if q.kind == "short_answer" {
-				q.key = text
+				optID = normalize(text)
 			}
+			q.options[optID] = correct && optID != ""
 		}
 	}
 	if err := rows.Err(); err != nil {

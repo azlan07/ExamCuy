@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
@@ -565,8 +567,12 @@ func (h *ExamHandler) RegenerateToken(c echo.Context) error {
 	})
 }
 
-// deadlineSQL: whichever comes first, the duration or the exam window. LEAST skips NULLs.
-const deadlineSQL = `LEAST(p.started_at + make_interval(mins => e.duration), e.end_time)`
+// DeadlineSQL is the only definition of when an attempt ends: whichever comes first, the
+// duration or the exam window (LEAST skips NULLs), plus what a proctor added.
+const DeadlineSQL = `(LEAST(p.started_at + make_interval(mins => e.duration), e.end_time) + make_interval(mins => p.extra_minutes))`
+
+// AnsweredSQL tells a real answer from a row that only holds a doubt flag or a cleared choice.
+const AnsweredSQL = `sa.answer_data NOT IN ('""', '{}', '[]', 'null')`
 
 type savedAnswer struct {
 	Answer           string `json:"answer"`
@@ -616,15 +622,15 @@ func (h *ExamHandler) Start(c echo.Context) error {
 	// Lock the participant row so double clicks cannot start two attempts.
 	var exam model.Exam
 	var status string
-	var startedAt, deadline *time.Time
+	var startedAt, deadline, closesAt *time.Time
 	var attempts int
 	var now time.Time
 	err = tx.QueryRow(ctx, `SELECT e.id, e.title, e.description, e.duration, e.status, e.token, e.shuffle, e.shuffle_options, e.max_attempts, e.lockdown,
-			e.start_time, e.end_time, p.status, p.started_at, p.attempts_count, `+deadlineSQL+`, NOW()
+			e.start_time, e.end_time, p.status, p.started_at, p.attempts_count, `+DeadlineSQL+`, NOW(), e.end_time + make_interval(mins => p.extra_minutes)
 		FROM exams e JOIN exam_participants p ON e.id = p.exam_id
 		WHERE e.id = $1 AND p.user_id = $2 FOR UPDATE OF p`, id, userID).Scan(
 		&exam.ID, &exam.Title, &exam.Description, &exam.Duration, &exam.Status, &exam.Token, &exam.Shuffle, &exam.ShuffleOptions, &exam.MaxAttempts, &exam.Lockdown,
-		&exam.StartTime, &exam.EndTime, &status, &startedAt, &attempts, &deadline, &now)
+		&exam.StartTime, &exam.EndTime, &status, &startedAt, &attempts, &deadline, &now, &closesAt)
 	if err == pgx.ErrNoRows {
 		return echo.NewHTTPError(http.StatusForbidden, "anda tidak terdaftar dalam ujian ini atau ujian tidak ditemukan")
 	}
@@ -637,7 +643,7 @@ func (h *ExamHandler) Start(c echo.Context) error {
 	if exam.StartTime != nil && now.Before(*exam.StartTime) {
 		return echo.NewHTTPError(http.StatusForbidden, "ujian belum dimulai")
 	}
-	if exam.EndTime != nil && !now.Before(*exam.EndTime) && status != "started" {
+	if closesAt != nil && !now.Before(*closesAt) && status != "started" {
 		return echo.NewHTTPError(http.StatusForbidden, "waktu ujian sudah berakhir")
 	}
 
@@ -675,9 +681,10 @@ func (h *ExamHandler) Start(c echo.Context) error {
 				return fail(err)
 			}
 		}
-		startedAt = &now
-		if _, err := tx.Exec(ctx, `UPDATE exam_participants SET status = 'started', started_at = $3, submitted_at = NULL, attempts_count = attempts_count + 1, cheat_count = 0
-			WHERE exam_id = $1 AND user_id = $2`, id, userID, now); err != nil {
+		// Extra time belongs to the attempt it was given for.
+		if _, err := tx.Exec(ctx, `UPDATE exam_participants SET status = 'started', started_at = $3, submitted_at = NULL, attempts_count = attempts_count + 1, cheat_count = 0,
+			extra_minutes = CASE WHEN $4 THEN 0 ELSE extra_minutes END
+			WHERE exam_id = $1 AND user_id = $2`, id, userID, now, done); err != nil {
 			return fail(err)
 		}
 	}
@@ -686,13 +693,10 @@ func (h *ExamHandler) Start(c echo.Context) error {
 		return fail(err)
 	}
 
-	end := startedAt.Add(time.Duration(exam.Duration) * time.Minute)
-	if exam.EndTime != nil && exam.EndTime.Before(end) {
-		end = *exam.EndTime
-	}
-	durationSec := int(end.Sub(now).Seconds())
-	if durationSec < 0 {
-		durationSec = 0
+	var durationSec int
+	if err := tx.QueryRow(ctx, `SELECT GREATEST(0, EXTRACT(EPOCH FROM `+DeadlineSQL+` - NOW()))::int
+		FROM exam_participants p JOIN exams e ON e.id = p.exam_id WHERE p.exam_id = $1 AND p.user_id = $2`, id, userID).Scan(&durationSec); err != nil {
+		return fail(err)
 	}
 
 	questions := []model.StudentQuestion{}
@@ -730,8 +734,8 @@ func (h *ExamHandler) Start(c echo.Context) error {
 			rows.Close()
 			return fail(err)
 		}
-		// The only option of a short answer question is its key.
-		if q := byID[qID]; q != nil && q.Type == model.QuestionTypeMultipleChoice {
+		// The options of a short answer question are its keys.
+		if q := byID[qID]; q != nil && q.Type != model.QuestionTypeShortAnswer {
 			opt.Text = sanitize.HTML(opt.Text)
 			q.Options = append(q.Options, opt)
 		}
@@ -861,7 +865,7 @@ func (h *ExamHandler) Submit(c echo.Context) error {
 
 	var status string
 	var late *bool
-	err = tx.QueryRow(ctx, `SELECT p.status, NOW() > `+deadlineSQL+` + $3::interval
+	err = tx.QueryRow(ctx, `SELECT p.status, NOW() > `+DeadlineSQL+` + $3::interval
 		FROM exam_participants p JOIN exams e ON e.id = p.exam_id
 		WHERE p.exam_id = $1 AND p.user_id = $2 FOR UPDATE OF p`, id, userID, grading.Grace).Scan(&status, &late)
 	if err == pgx.ErrNoRows {
@@ -931,67 +935,78 @@ func (h *ExamHandler) ImportCSV(c echo.Context) error {
 	}
 	defer src.Close()
 
-	reader := csv.NewReader(src)
+	// Excel with Indonesian settings separates with semicolons.
+	buffered := bufio.NewReader(src)
+	head, _ := buffered.Peek(1024)
+	reader := csv.NewReader(buffered)
+	reader.FieldsPerRecord = -1
+	if bytes.Count(head, []byte{';'}) > bytes.Count(head, []byte{','}) {
+		reader.Comma = ';'
+	}
 	records, err := reader.ReadAll()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "format csv tidak valid")
 	}
 
-	var emails []string
-	emailSet := make(map[string]bool)
-	duplicates := make([]string, 0)
-
+	cells := []string{}
 	for _, row := range records {
 		for _, col := range row {
-			col = strings.TrimSpace(col)
-			if strings.Contains(col, "@") {
-				lower := strings.ToLower(col)
-				if emailSet[lower] {
-					duplicates = append(duplicates, col)
-				} else {
-					emailSet[lower] = true
-					emails = append(emails, lower)
-				}
-			}
+			cells = append(cells, strings.ToLower(strings.TrimSpace(col)))
 		}
 	}
-
-	if len(emails) == 0 {
-		return c.JSON(http.StatusOK, map[string]any{
-			"success":   []model.User{},
-			"not_found": []string{},
-			"duplicate": duplicates,
-		})
-	}
-
-	rows, err := h.db.Query(ctx, "SELECT id, email, name FROM users WHERE role = 'student' AND email = ANY($1)", emails)
+	rows, err := h.db.Query(ctx, "SELECT id, lower(email), name FROM users WHERE role = 'student' AND is_active AND lower(email) = ANY($1)", cells)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	defer rows.Close()
-
-	foundUsers := make(map[string]model.User)
-	success := make([]model.User, 0)
+	students := map[string]model.User{}
 	for rows.Next() {
 		var u model.User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name); err == nil {
-			foundUsers[strings.ToLower(u.Email)] = u
-			success = append(success, u)
+		if err := rows.Scan(&u.ID, &u.Email, &u.Name); err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 		}
+		students[u.Email] = u
+	}
+	if err := rows.Err(); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 
-	not_found := make([]string, 0)
-	for _, e := range emails {
-		if _, ok := foundUsers[e]; !ok {
-			not_found = append(not_found, e)
-		}
-	}
-
+	success, notFound, duplicates := matchParticipants(records, students)
 	return c.JSON(http.StatusOK, map[string]any{
 		"success":   success,
-		"not_found": not_found,
+		"not_found": notFound,
 		"duplicate": duplicates,
 	})
+}
+
+// matchParticipants finds the student of every row in any column: the login may be a NIS or an
+// email. A row without a match is only reported when it holds something that looks like a login.
+func matchParticipants(records [][]string, students map[string]model.User) (success []model.User, notFound, duplicates []string) {
+	success, notFound, duplicates = []model.User{}, []string{}, []string{}
+	seen := map[string]bool{}
+	for _, row := range records {
+		login, unknown := "", ""
+		for _, col := range row {
+			col = strings.ToLower(strings.TrimSpace(col))
+			if _, ok := students[col]; ok {
+				login = col
+				break
+			}
+			if unknown == "" && len(col) > 2 && (strings.Contains(col, "@") || strings.Trim(col, "0123456789") == "") {
+				unknown = col
+			}
+		}
+		switch {
+		case login == "" && unknown != "":
+			notFound = append(notFound, unknown)
+		case login != "" && seen[login]:
+			duplicates = append(duplicates, login)
+		case login != "":
+			seen[login] = true
+			success = append(success, students[login])
+		}
+	}
+	return success, notFound, duplicates
 }
 
 // PATCH /api/v1/exams/:id/unpublish
@@ -1514,7 +1529,10 @@ func (h *ExamHandler) ListActiveParticipants(c echo.Context) error {
 	}
 
 	rows, err := h.db.Query(ctx, `
-		SELECT p.user_id, u.name, u.email, p.exam_id, e.title as exam_title, p.status, p.last_heartbeat_at, p.ip_address::text, p.user_agent, p.cheat_count, p.cheated
+		SELECT p.user_id, u.name, u.email, u.class_name, p.exam_id, e.title as exam_title, p.status, p.last_heartbeat_at, host(p.ip_address), p.user_agent, p.cheat_count, p.cheated,
+			(SELECT COUNT(*) FROM student_answers sa WHERE sa.exam_id = p.exam_id AND sa.user_id = p.user_id AND `+AnsweredSQL+`),
+			(SELECT COUNT(*) FROM exam_questions eq WHERE eq.exam_id = p.exam_id),
+			CASE WHEN p.status = 'started' THEN `+DeadlineSQL+` END, p.extra_minutes
 		FROM exam_participants p
 		JOIN users u ON p.user_id = u.id
 		JOIN exams e ON p.exam_id = e.id
@@ -1532,7 +1550,8 @@ func (h *ExamHandler) ListActiveParticipants(c echo.Context) error {
 		var ip *string
 		var ua *string
 		err := rows.Scan(
-			&p.UserID, &p.Name, &p.Email, &p.ExamID, &p.ExamTitle, &p.Status, &p.LastHeartbeatAt, &ip, &ua, &p.CheatCount, &p.Cheated,
+			&p.UserID, &p.Name, &p.Email, &p.ClassName, &p.ExamID, &p.ExamTitle, &p.Status, &p.LastHeartbeatAt, &ip, &ua, &p.CheatCount, &p.Cheated,
+			&p.Answered, &p.Total, &p.Deadline, &p.ExtraMinutes,
 		)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
@@ -1560,13 +1579,15 @@ func (h *ExamHandler) ListSubmissions(c echo.Context) error {
 			ep.user_id, 
 			u.name AS student_name, 
 			u.email AS student_email, 
+			u.class_name, 
+			ep.extra_minutes, 
 			ep.status, 
 			ep.started_at, 
 			ep.submitted_at, 
 			ep.cheat_count, 
 			ep.cheated, 
 			ep.last_heartbeat_at, 
-			ep.ip_address::text, 
+			host(ep.ip_address), 
 			ep.user_agent, 
 			ep.attempts_count, 
 			er.total_score, 
@@ -1581,8 +1602,8 @@ func (h *ExamHandler) ListSubmissions(c echo.Context) error {
 		LEFT JOIN question_bank q ON eq.question_id = q.id
 		LEFT JOIN student_answers sa ON ep.exam_id = sa.exam_id AND ep.user_id = sa.user_id AND eq.question_id = sa.question_id
 		WHERE ep.exam_id = $1
-		GROUP BY ep.user_id, u.name, u.email, ep.status, ep.started_at, ep.submitted_at, ep.cheat_count, ep.cheated, ep.last_heartbeat_at, ep.ip_address, ep.user_agent, ep.attempts_count, er.total_score, er.percentage, er.is_passed
-		ORDER BY u.name ASC
+		GROUP BY ep.user_id, u.name, u.email, u.class_name, ep.extra_minutes, ep.status, ep.started_at, ep.submitted_at, ep.cheat_count, ep.cheated, ep.last_heartbeat_at, ep.ip_address, ep.user_agent, ep.attempts_count, er.total_score, er.percentage, er.is_passed
+		ORDER BY u.class_name, u.name
 	`, id)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
@@ -1593,6 +1614,8 @@ func (h *ExamHandler) ListSubmissions(c echo.Context) error {
 		UserID          string     `json:"user_id"`
 		StudentName     string     `json:"student_name"`
 		StudentEmail    string     `json:"student_email"`
+		ClassName       string     `json:"class_name"`
+		ExtraMinutes    int        `json:"extra_minutes"`
 		Status          string     `json:"status"`
 		StartedAt       *time.Time `json:"started_at"`
 		SubmittedAt     *time.Time `json:"submitted_at"`
@@ -1613,7 +1636,7 @@ func (h *ExamHandler) ListSubmissions(c echo.Context) error {
 	for rows.Next() {
 		var s ParticipantSubmission
 		err := rows.Scan(
-			&s.UserID, &s.StudentName, &s.StudentEmail, &s.Status, &s.StartedAt, &s.SubmittedAt,
+			&s.UserID, &s.StudentName, &s.StudentEmail, &s.ClassName, &s.ExtraMinutes, &s.Status, &s.StartedAt, &s.SubmittedAt,
 			&s.CheatCount, &s.Cheated, &s.LastHeartbeatAt, &s.IPAddress, &s.UserAgent, &s.AttemptsCount,
 			&s.TotalScore, &s.Percentage, &s.IsPassed, &s.TotalEssays, &s.UngradedEssays,
 		)
@@ -1674,6 +1697,9 @@ func (h *ExamHandler) ListProctorAuditLogs(c echo.Context) error {
 		l.OccurredAt = occurredAt
 		l.Time = occurredAt.Format("15:04:05")
 		l.Type = "warning"
+		if l.EventType == "reopened" || l.EventType == "force_submit" || l.EventType == "extra_time" {
+			l.Type = "info"
+		}
 
 		// Extract message from rawData
 		var parsedData map[string]any

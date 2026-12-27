@@ -12,8 +12,12 @@ if [ ! -f "$env_file" ]; then
 	[ "${#ADMIN_PASSWORD}" -ge 8 ] || { echo "ADMIN_PASSWORD needs 8+ characters" >&2; exit 1; }
 fi
 
-apt-get update -q
-DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends postgresql openssl ca-certificates
+# SKIP_APT=1: the VirtualBox appliance ships the packages and must install offline.
+if [ -z "${SKIP_APT:-}" ]; then
+	apt-get update -q
+	# anacron runs the daily backup even when the VM was off at the scheduled hour.
+	DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends postgresql openssl ca-certificates cron anacron
+fi
 systemctl enable --now postgresql
 
 id examify >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin examify

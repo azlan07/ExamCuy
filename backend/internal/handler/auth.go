@@ -38,6 +38,7 @@ type LoginResponse struct {
 		Email string `json:"email"`
 		Name  string `json:"name"`
 		Role  string `json:"role"`
+		Class string `json:"class_name"`
 	} `json:"user"`
 }
 
@@ -62,7 +63,7 @@ func (h *AuthHandler) Login(c echo.Context) error {
 	}
 
 	if req.Email == "" || req.Password == "" {
-		return echo.NewHTTPError(http.StatusUnauthorized, "email and password are required")
+		return echo.NewHTTPError(http.StatusUnauthorized, "isi email atau NIS dan password")
 	}
 
 	if ok, _ := h.attempts.Allow(strings.ToLower(req.Email) + "|" + c.RealIP()); !ok {
@@ -73,8 +74,8 @@ func (h *AuthHandler) Login(c echo.Context) error {
 	var user model.User
 	var version int
 	err := h.db.QueryRow(c.Request().Context(),
-		"SELECT id, email, name, password, role, is_active, token_version FROM users WHERE LOWER(email) = LOWER($1)",
-		req.Email).Scan(&user.ID, &user.Email, &user.Name, &user.Password, &user.Role, &user.IsActive, &version)
+		"SELECT id, email, name, password, role, class_name, is_active, token_version FROM users WHERE LOWER(email) = LOWER($1)",
+		strings.TrimSpace(req.Email)).Scan(&user.ID, &user.Email, &user.Name, &user.Password, &user.Role, &user.ClassName, &user.IsActive, &version)
 
 	if err != nil {
 		// Do not leak user existence, return generic unauthorized
@@ -104,6 +105,7 @@ func (h *AuthHandler) Login(c echo.Context) error {
 	resp.User.Email = user.Email
 	resp.User.Name = user.Name
 	resp.User.Role = user.Role
+	resp.User.Class = user.ClassName
 
 	return c.JSON(http.StatusOK, resp)
 }
@@ -151,7 +153,7 @@ func (h *AuthHandler) Refresh(c echo.Context) error {
 
 func (h *AuthHandler) ListStudents(c echo.Context) error {
 	ctx := c.Request().Context()
-	rows, err := h.db.Query(ctx, "SELECT id, email, name, role, is_active FROM users WHERE role = 'student' ORDER BY name")
+	rows, err := h.db.Query(ctx, "SELECT id, email, name, role, class_name, is_active FROM users WHERE role = 'student' AND is_active ORDER BY class_name, name")
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
@@ -162,18 +164,57 @@ func (h *AuthHandler) ListStudents(c echo.Context) error {
 		Email    string `json:"email"`
 		Name     string `json:"name"`
 		Role     string `json:"role"`
+		Class    string `json:"class_name"`
 		IsActive bool   `json:"is_active"`
 	}
 
 	var students []StudentResp = []StudentResp{}
 	for rows.Next() {
 		var s StudentResp
-		if err := rows.Scan(&s.ID, &s.Email, &s.Name, &s.Role, &s.IsActive); err == nil {
+		if err := rows.Scan(&s.ID, &s.Email, &s.Name, &s.Role, &s.Class, &s.IsActive); err == nil {
 			students = append(students, s)
 		}
 	}
 
 	return c.JSON(http.StatusOK, students)
+}
+
+// POST /api/v1/auth/password changes the caller's own password and ends their other sessions.
+func (h *AuthHandler) ChangePassword(c echo.Context) error {
+	var req struct {
+		Current string `json:"current_password"`
+		New     string `json:"new_password"`
+	}
+	if err := c.Bind(&req); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
+	}
+	ctx := c.Request().Context()
+	id, _ := c.Get("user_id").(string)
+	if ok, _ := h.attempts.Allow("password|" + id); !ok {
+		return echo.NewHTTPError(http.StatusTooManyRequests, "terlalu banyak percobaan, coba lagi sebentar")
+	}
+	var old string
+	if err := h.db.QueryRow(ctx, "SELECT password FROM users WHERE id = $1", id).Scan(&old); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if bcrypt.CompareHashAndPassword([]byte(old), []byte(req.Current)) != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "password lama salah")
+	}
+	hash, err := hashPassword(req.New)
+	if err != nil {
+		return err
+	}
+	var role, email string
+	var version int
+	if err := h.db.QueryRow(ctx, `UPDATE users SET password = $2, token_version = token_version + 1, updated_at = NOW()
+		WHERE id = $1 RETURNING role, email, token_version`, id, hash).Scan(&role, &email, &version); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	token, refresh, err := h.jwtManager.Pair(id, role, email, version)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(http.StatusOK, RefreshResponse{Token: token, RefreshToken: refresh})
 }
 
 // Logout revokes every access and refresh token of the current user.
@@ -226,8 +267,8 @@ func SeedUsers(db *pgxpool.Pool) error {
 
 		_, err = db.Exec(context.Background(), `
 			INSERT INTO users (id, email, name, password, role) VALUES 
-			('d3b07384-d113-4ec5-a55d-e0c159828551', 'siswa@examify.com', 'SISWA DEMO', $1, 'student'),
-			('d3b07384-d113-4ec5-a55d-e0c159828552', 'teacher@examify.com', 'TEACHER DEMO', $1, 'teacher')
+			('d3b07384-d113-4ec5-a55d-e0c159828551', 'siswa@cuyexam.test', 'SISWA DEMO', $1, 'student'),
+			('d3b07384-d113-4ec5-a55d-e0c159828552', 'teacher@cuyexam.test', 'TEACHER DEMO', $1, 'teacher')
 		`, string(hashedPass))
 
 		if err != nil {

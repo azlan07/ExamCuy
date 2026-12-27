@@ -15,15 +15,18 @@ const maxStrikes = 3
 
 // Leaving the exam counts as a strike; everything else is only logged.
 var violations = map[string]string{
-	"tab_hidden":      "Siswa meninggalkan halaman ujian (ganti tab atau aplikasi)",
-	"window_blur":     "Siswa memindahkan fokus dari jendela ujian",
-	"fullscreen_exit": "Siswa keluar dari layar penuh",
-	"clipboard_paste": "Siswa mencoba menempelkan teks",
-	"devtools_open":   "Siswa membuka developer tools",
+	"tab_hidden":             "Siswa meninggalkan halaman ujian (ganti tab atau aplikasi)",
+	"window_blur":            "Siswa memindahkan fokus dari jendela ujian",
+	"fullscreen_exit":        "Siswa keluar dari layar penuh",
+	"still_away":             "Siswa masih di luar halaman ujian lebih dari 20 detik",
+	"clipboard_paste":        "Siswa mencoba menempelkan teks",
+	"devtools_open":          "Siswa mencoba membuka developer tools",
+	"screenshot":             "Siswa menekan tombol Print Screen",
+	"multi_screen":           "Perangkat siswa memakai lebih dari satu layar",
 	"fullscreen_unavailable": "Browser siswa menolak layar penuh; ujian dilanjutkan tanpa layar penuh",
 }
 
-var strikes = map[string]bool{"tab_hidden": true, "window_blur": true, "fullscreen_exit": true}
+var strikes = map[string]bool{"tab_hidden": true, "window_blur": true, "fullscreen_exit": true, "still_away": true}
 
 // POST /api/v1/exams/:id/violation
 // HTTP, not the socket: the client queues reports and retries, and id makes retries count once.
@@ -92,7 +95,7 @@ func (h *Hub) Violation(c echo.Context) error {
 
 	payload, _ := json.Marshal(map[string]any{
 		"user_id": userID, "exam_id": examID, "email": c.Get("email"), "name": name,
-		"time": time.Now().Format("15:04:05"), "event": message, "type": "warning",
+		"time": time.Now().Format("15:04:05"), "event": message, "type": "warning", "kind": req.Type,
 		"count": count, "max": maxStrikes, "strike": strikes[req.Type], "terminated": cheated,
 	})
 	h.BroadcastExam(ctx, examID, Message{Type: "cheat_warning", Payload: payload})

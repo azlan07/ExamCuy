@@ -1,33 +1,15 @@
 <script lang="ts">
-	import { copyText } from '#lib/utils.ts';
+	import { apiError, copyText } from '#lib/utils.ts';
 	import { onMount } from 'svelte';
 	import { authStore, exportToExcel } from '#lib';
 	import { getApiUrl } from '#lib/config.js';
 	import { toast } from 'svelte-sonner';
-	import { 
-		Activity, 
-		Users, 
-		AlertTriangle, 
-		CheckCircle, 
-		ShieldAlert, 
-		Clock, 
-		Search,
-		UserCheck,
-		FileText,
-		Trash2,
-		Globe,
-		Monitor,
-		Smartphone,
-		Lock,
-		Laptop,
-		Download,
-		Zap,
-		Key,
-		Copy,
-		RefreshCw,
-		BookOpen,
-		Sparkles
-	} from 'lucide-svelte';
+	import { AlarmClockPlus, Download, Copy, Megaphone, RefreshCw } from 'lucide-svelte';
+	import { Button } from '#lib/components/shadcn/ui/button/index.ts';
+	import { Skeleton } from '#lib/components/shadcn/ui/skeleton/index.ts';
+	import Modal from '#lib/components/Modal.svelte';
+	import KioskLauncher from '#lib/components/KioskLauncher.svelte';
+	import PageHeader from '#lib/components/PageHeader.svelte';
 
 	interface MonitoredStudent {
 		name: string;
@@ -41,6 +23,11 @@
 		examTitle?: string;
 		userId?: string;
 		examId?: string;
+		className?: string;
+		answered?: number;
+		total?: number;
+		deadline?: number; // on this computer's clock, in ms
+		extraMinutes?: number;
 	}
 
 	interface ExamSession {
@@ -59,17 +46,37 @@
 	let examsLoading = $state(false);
 	let publishedExams = $derived(examSessions.filter(e => e.is_published));
 
+	// One row per student per exam.
 	let monitoredStudents = $state<Record<string, MonitoredStudent>>({});
+	const rowKey = (data: { exam_id?: string; email: string }) => `${data.exam_id ?? ''}:${data.email}`;
+
+	const isWorking = (s: MonitoredStudent) => ['active', 'started', 'blur'].includes(s.status);
+	const statuses: Record<string, { label: string; dot: string }> = {
+		active: { label: 'Mengerjakan', dot: 'bg-emerald-500' },
+		started: { label: 'Mengerjakan', dot: 'bg-emerald-500' },
+		blur: { label: 'Di luar layar ujian', dot: 'bg-amber-500' },
+		idle: { label: 'Terputus', dot: 'bg-red-400' },
+		submitted: { label: 'Selesai', dot: 'bg-primary' },
+		graded: { label: 'Selesai, sudah dinilai', dot: 'bg-primary' }
+	};
+	const statusOf = (s: MonitoredStudent) => statuses[s.status] ?? { label: 'Belum mulai', dot: 'bg-input' };
+
+	// Who needs attention comes first.
+	const urgency = (s: MonitoredStudent) => (isWorking(s) ? 1000 : s.status === 'idle' ? 500 : 0) + (s.status === 'blur' ? 200 : 0) + s.cheatCount * 10 + (s.cheated ? 5 : 0);
+	let examFilter = $state('');
+	let classFilter = $state('');
+	let classes = $derived([...new Set(Object.values(monitoredStudents).map((s) => s.className).filter(Boolean))].sort((a, b) => a!.localeCompare(b!, 'id', { numeric: true })));
+	let studentRows = $derived(Object.entries(monitoredStudents).filter(([, s]) => (!examFilter || s.examId === examFilter) && (!classFilter || s.className === classFilter)).sort(([, a], [, b]) => urgency(b) - urgency(a) || a.name.localeCompare(b.name)));
 
 	let auditLogs = $state<{ id: string; email: string; name: string; time: string; event: string; type: 'warning' | 'success' | 'info' }[]>([]);
 
 	// Reactive counter derivations
 	let totalCheats = $derived(
-		Object.values(monitoredStudents).reduce((sum, s) => sum + s.cheatCount, 0)
+		studentRows.reduce((sum, [, s]) => sum + s.cheatCount, 0)
 	);
 
 	let activeCount = $derived(
-		Object.values(monitoredStudents).filter(s => s.status === 'active' || s.status === 'started' || s.status === 'blur').length
+		studentRows.filter(([, s]) => isWorking(s)).length
 	);
 
 	// Parse User Agent string to extract Device, OS, and Browser
@@ -87,16 +94,16 @@
 
 		let os = 'Unknown OS';
 		if (lower.includes('windows')) os = 'Windows';
+		else if (lower.includes('iphone') || lower.includes('ipad')) os = 'iOS';
+		else if (lower.includes('android')) os = 'Android';
 		else if (lower.includes('macintosh') || lower.includes('mac os')) os = 'macOS';
 		else if (lower.includes('linux')) os = 'Linux';
-		else if (lower.includes('android')) os = 'Android';
-		else if (lower.includes('iphone') || lower.includes('ipad')) os = 'iOS';
 
 		let browser = 'Unknown Browser';
-		if (lower.includes('chrome') || lower.includes('crios')) browser = 'Chrome';
+		if (lower.includes('edg')) browser = 'Edge';
+		else if (lower.includes('chrome') || lower.includes('crios')) browser = 'Chrome';
 		else if (lower.includes('firefox') || lower.includes('fxios')) browser = 'Firefox';
 		else if (lower.includes('safari') && !lower.includes('chrome') && !lower.includes('crios')) browser = 'Safari';
-		else if (lower.includes('edge') || lower.includes('edg')) browser = 'Edge';
 
 		return { device, os, browser };
 	}
@@ -119,9 +126,9 @@
 	async function copyToken(token: string) {
 		try {
 			await copyText(token);
-			toast.success(`Token "${token}" berhasil disalin ke clipboard!`);
+			toast.success(`Token ${token} disalin`);
 		} catch (err) {
-			toast.error('Gagal menyalin token ke clipboard');
+			toast.error('Token gagal disalin');
 		}
 	}
 
@@ -134,41 +141,68 @@
 			});
 			if (!res.ok) throw new Error(await res.text());
 			const data = await res.json();
-			toast.success(`Token ujian berhasil diacak ulang: ${data.token}`);
+			toast.success(`Token baru: ${data.token}`);
 			await loadExams();
 		} catch (err: any) {
 			toast.error(`Gagal mengacak token: ${err.message}`);
 		}
 	}
 
-	// Fetch active participants from Database on load
-	onMount(async () => {
-		loadExams();
+	let now = $state(Date.now());
+
+	async function loadStudents() {
 		try {
 			const res = await authStore.authFetch(getApiUrl('/api/v1/exams/proctor/active'));
-			if (res.ok) {
-				const data = await res.json();
-				const initialList: Record<string, MonitoredStudent> = {};
-				data.forEach((p: any) => {
-					initialList[p.email] = {
-						name: p.name,
-						email: p.email,
-						status: p.status,
-						cheatCount: p.cheat_count || 0,
-						cheated: p.cheated,
-						lastActive: p.last_heartbeat_at ? new Date(p.last_heartbeat_at).toLocaleTimeString() : '-',
-						ipAddress: p.ip_address || '-',
-						userAgent: p.user_agent || '-',
-						examTitle: p.exam_title,
-						userId: p.user_id,
-						examId: p.exam_id
-					};
-				});
-				monitoredStudents = initialList;
+			if (!res.ok) return;
+			// School computers often have a wrong clock; measure deadlines against the server's.
+			const serverNow = Date.parse(res.headers.get('date') ?? '') || Date.now();
+			const list: Record<string, MonitoredStudent> = {};
+			for (const p of await res.json()) {
+				const key = rowKey(p);
+				const working = p.status === 'started';
+				list[key] = {
+					name: p.name,
+					email: p.email,
+					status: working && monitoredStudents[key]?.status === 'blur' ? 'blur' : p.status,
+					cheatCount: p.cheat_count || 0,
+					cheated: p.cheated,
+					lastActive: p.last_heartbeat_at ? new Date(p.last_heartbeat_at).toLocaleTimeString('id-ID') : '-',
+					ipAddress: p.ip_address || '-',
+					userAgent: p.user_agent || '-',
+					examTitle: p.exam_title,
+					userId: p.user_id,
+					examId: p.exam_id,
+					className: p.class_name,
+					answered: p.answered,
+					total: p.total,
+					deadline: p.deadline ? Date.parse(p.deadline) - serverNow + Date.now() : undefined,
+					extraMinutes: p.extra_minutes
+				};
 			}
+			monitoredStudents = list;
 		} catch (err) {
-			console.error('Failed to load initial active participants:', err);
+			console.error('Failed to load active participants:', err);
 		}
+	}
+
+	// A whole class starts at once; one reload covers everyone who began in these seconds.
+	let reload: ReturnType<typeof setTimeout> | undefined;
+	const reloadSoon = () => (reload ??= setTimeout(() => ((reload = undefined), loadStudents()), 3000));
+
+	onMount(() => {
+		const clock = setInterval(() => (now = Date.now()), 15000);
+		return () => (clearInterval(clock), clearTimeout(reload));
+	});
+
+	function remaining(s: MonitoredStudent) {
+		if (!s.deadline || (!isWorking(s) && s.status !== 'idle')) return '';
+		const minutes = Math.ceil((s.deadline - now) / 60000);
+		return minutes > 0 ? `sisa ${minutes} mnt` : 'waktu habis';
+	}
+
+	onMount(async () => {
+		loadExams();
+		await loadStudents();
 
 		try {
 			const resLogs = await authStore.authFetch(getApiUrl('/api/v1/exams/proctor/audit-logs'));
@@ -187,8 +221,8 @@
 
 	function upsertStudent(data: any, status: string): MonitoredStudent | undefined {
 		if (!data?.email) return;
-		monitoredStudents[data.email] ??= { name: data.name || data.email, email: data.email, status, cheatCount: 0, lastActive: data.time, ipAddress: '-', userAgent: '-' };
-		const student = monitoredStudents[data.email];
+		monitoredStudents[rowKey(data)] ??= { name: data.name || data.email, email: data.email, status, cheatCount: 0, lastActive: data.time, ipAddress: '-', userAgent: '-' };
+		const student = monitoredStudents[rowKey(data)];
 		student.lastActive = data.time;
 		if (data.user_id) student.userId = data.user_id;
 		if (data.exam_id) student.examId = data.exam_id;
@@ -200,27 +234,33 @@
 	onMount(() => {
 		const off = [
 			authStore.onWs('student_status', (data) => {
-				const before = monitoredStudents[data?.email]?.status;
+				const before = data?.email && monitoredStudents[rowKey(data)]?.status;
 				const student = upsertStudent(data, data?.status);
 				if (!student) return;
 				student.status = data.status;
+				if (isWorking(student) && !student.deadline) reloadSoon();
 				// Heartbeats repeat every 30s; only log real changes.
 				if (before !== data.status) {
-					addLog({ email: data.email, name: student.name, time: data.time, event: `Status siswa berubah: ${data.status.toUpperCase()}`, type: 'info' });
+					addLog({ email: data.email, name: student.name, time: data.time, event: statusOf(student).label, type: 'info' });
 				}
 			}),
 			authStore.onWs('cheat_warning', (data) => {
 				const student = upsertStudent(data, 'active');
 				if (!student) return;
 				if (data.strike) student.cheatCount = data.count;
-				student.status = data.terminated ? 'submitted' : 'blur';
+				if (data.terminated) student.status = 'submitted';
+				else if (data.strike) student.status = 'blur';
 				if (data.terminated) student.cheated = true;
 				addLog({ email: data.email, name: student.name, time: data.time, event: data.event, type: 'warning' });
+			}),
+			authStore.onWs('student_progress', (data) => {
+				const student = monitoredStudents[rowKey(data)];
+				if (student) student.answered = data.answered;
 			}),
 			authStore.onWs('force_submit_ack', (data) => {
 				forceSubmitLoading = null;
 				if (!data.ok) {
-					toast.error(`Force Submit gagal: ${data.message}`);
+					toast.error(`Gagal mengumpulkan: ${data.message}`);
 					return;
 				}
 				const student = Object.values(monitoredStudents).find((s) => s.userId === data.target_user_id && s.examId === data.exam_id);
@@ -242,7 +282,7 @@
 			toast.error('Data siswa belum lengkap. Muat ulang halaman.');
 			return;
 		}
-		if (!confirm(`Paksa kumpulkan ujian ${student.name}? Tindakan ini tidak bisa dibatalkan.`)) return;
+		if (!confirm(`Kumpulkan ujian ${student.name} sekarang? Siswa tidak bisa mengerjakan lagi kecuali dibuka kembali.`)) return;
 		if (!authStore.wsConnected) {
 			toast.error('Koneksi real-time terputus. Coba lagi sebentar.');
 			return;
@@ -250,6 +290,44 @@
 		forceSubmitLoading = student.email;
 		authStore.sendWsEvent('force_submit', { target_user_id: student.userId, exam_id: student.examId });
 		setTimeout(() => (forceSubmitLoading = null), 10000);
+	}
+
+	// Extra time for one student or for a whole exam.
+	let timeFor = $state<{ examId: string; name: string; userId?: string } | null>(null);
+	let minutes = $state(10);
+	let announceTo = $state<ExamSession | null>(null);
+	let message = $state('');
+	let sending = $state(false);
+
+	async function post(path: string, body: object, failed: string) {
+		sending = true;
+		try {
+			const res = await authStore.authFetch(getApiUrl(path), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+			if (!res.ok) throw await apiError(res, failed);
+			return await res.json();
+		} catch (err: any) {
+			toast.error(err.message);
+		} finally {
+			sending = false;
+		}
+	}
+
+	async function addTime() {
+		const target = timeFor!;
+		const done = await post(`/api/v1/exams/${target.examId}/extra-time`, { minutes, user_ids: target.userId ? [target.userId] : [] }, 'Waktu gagal ditambah');
+		if (!done) return;
+		timeFor = null;
+		toast.success(target.userId ? `${target.name} mendapat tambahan ${minutes} menit` : `${done.updated} siswa mendapat tambahan ${minutes} menit`);
+		await loadStudents();
+	}
+
+	async function announce() {
+		const done = await post(`/api/v1/exams/${announceTo!.id}/announce`, { message }, 'Pengumuman gagal dikirim');
+		if (!done) return;
+		announceTo = null;
+		message = '';
+		if (done.reached) toast.success(`Pengumuman tampil di layar ${done.reached} siswa`);
+		else toast.warning('Belum ada siswa yang membuka ujian ini, jadi pengumuman tidak terkirim.');
 	}
 
 	function exportAuditLogs() {
@@ -279,369 +357,177 @@
 </script>
 
 <svelte:head>
-	<title>Proctor Dashboard - Examify</title>
+	<title>Pengawasan | cuyexam</title>
 </svelte:head>
 
-<div class="space-y-6 w-full py-2">
+<div class="space-y-6">
+	<PageHeader title="Pengawasan" description="Token ujian, siswa yang sedang mengerjakan, dan pelanggaran, langsung dari ruang ujian." />
 
-	<!-- Header Banner & WS Status Indicator -->
-	<div class="bg-card border border-border rounded-2xl p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4 shadow-sm">
-		<div class="flex items-center space-x-4">
-			<div class="bg-primary/10 p-3 rounded-xl text-primary">
-				<ShieldAlert class="h-6 w-6" />
-			</div>
+	<!-- Token first: it is what the teacher reads out or puts on the projector. -->
+	{#if examsLoading && examSessions.length === 0}
+		<Skeleton class="h-32 w-full rounded-3xl" />
+	{:else if publishedExams.length === 0}
+		<section class="flex flex-col items-start justify-between gap-4 rounded-3xl border border-dashed border-input p-6 sm:flex-row sm:items-center">
 			<div>
-				<h1 class="text-xl font-bold text-foreground font-sans">Real-time Proctoring Dashboard</h1>
-				<p class="text-xs text-muted-foreground font-medium">Selamat datang, {authStore.user?.name || 'Pengawas'} ({authStore.user?.email})</p>
+				<h2 class="font-semibold">Belum ada ujian yang berjalan</h2>
+				<p class="mt-1 text-sm text-muted-foreground">Terbitkan ujian dulu, token dan pesertanya muncul di sini.</p>
 			</div>
-		</div>
-
-		<div class="flex flex-wrap items-center gap-3">
-			<a 
-				href="/teacher/persiapan-ujian"
-				class="bg-secondary hover:bg-secondary/80 text-secondary-foreground px-4 py-2 rounded-xl text-xs font-bold transition-all border border-border flex items-center justify-center space-x-1.5 cursor-pointer">
-				<BookOpen class="h-3.5 w-3.5" />
-				<span>Persiapan & Sesi Ujian</span>
-			</a>
-			<a 
-				href="/teacher/bank-soal"
-				class="bg-primary hover:bg-primary/95 text-primary-foreground px-4 py-2 rounded-xl text-xs font-bold transition-all shadow shadow-primary/20 flex items-center justify-center space-x-1 cursor-pointer">
-				<FileText class="h-3.5 w-3.5" />
-				<span>Manage Question Bank</span>
-			</a>
-		</div>
-	</div>
-
-	<!-- Active Exam Sessions & Token Widget -->
-	<div class="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-4">
-		<div class="flex items-center justify-between border-b border-border pb-3">
-			<div class="flex items-center gap-2">
-				<Key class="h-4 w-4 text-primary" />
-				<h3 class="text-sm font-bold text-foreground uppercase tracking-wider">Sesi Ujian Aktif & Token Akses</h3>
-			</div>
-			<div class="flex items-center gap-2">
-				<span class="text-xs bg-primary/10 text-primary border border-primary/20 px-2.5 py-0.5 rounded-full font-bold">
-					{publishedExams.length} Ujian Aktif
-				</span>
-				<button 
-					type="button" 
-					onclick={loadExams} 
-					disabled={examsLoading}
-					class="p-1 text-muted-foreground hover:text-foreground hover:bg-muted rounded-lg transition-all cursor-pointer"
-					title="Segarkan data ujian">
-					<RefreshCw class="w-3.5 h-3.5 {examsLoading ? 'animate-spin' : ''}" />
-				</button>
-			</div>
-		</div>
-
-		{#if examsLoading && examSessions.length === 0}
-			<div class="py-6 text-center text-xs text-muted-foreground">Memuat informasi sesi ujian...</div>
-		{:else if publishedExams.length === 0}
-			<div class="flex flex-col sm:flex-row items-center justify-between p-4 bg-muted/20 border border-dashed border-border rounded-xl gap-3">
-				<div class="flex items-center gap-3">
-					<div class="p-2.5 rounded-xl bg-muted text-muted-foreground">
-						<BookOpen class="h-5 w-5" />
-					</div>
+			<Button href="/teacher/persiapan-ujian">Buka menu Ujian</Button>
+		</section>
+	{:else}
+		<section class="grid gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="Ujian yang berjalan">
+			{#each publishedExams as exam (exam.id)}
+				<article class="flex flex-col justify-between gap-5 rounded-3xl border border-border bg-card p-6 shadow-sm">
 					<div>
-						<p class="text-xs font-bold text-foreground">Tidak ada sesi ujian aktif</p>
-						<p class="text-xs text-muted-foreground">Publikasikan sesi ujian dari menu Persiapan Ujian agar token ujian siswa dapat diakses di sini.</p>
+						<h2 class="truncate font-semibold" title={exam.title}>{exam.title}</h2>
+						<p class="mt-0.5 text-sm text-muted-foreground">{exam.duration} menit, {exam.participants?.length || 0} siswa</p>
 					</div>
-				</div>
-				<a 
-					href="/teacher/persiapan-ujian" 
-					class="px-3.5 py-2 bg-primary hover:bg-primary/95 text-primary-foreground text-xs font-bold rounded-xl shadow transition-all shrink-0">
-					Ke Persiapan Ujian
-				</a>
-			</div>
-		{:else}
-			<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-				{#each publishedExams as exam}
-					<div class="bg-muted/30 border border-border rounded-xl p-4 flex flex-col justify-between gap-3 shadow-sm hover:border-primary/40 transition-all">
-						<div class="space-y-1">
-							<div class="flex items-center justify-between gap-2">
-								<span class="px-2 py-0.5 rounded-full text-xs font-extrabold uppercase tracking-widest bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-									Published (Aktif)
-								</span>
-								<span class="text-xs text-muted-foreground font-mono font-medium flex items-center gap-1">
-									<Clock class="w-3 h-3" /> {exam.duration} mnt
-								</span>
+					{#if exam.token}
+						<div class="flex items-end justify-between gap-3">
+							<div>
+								<p class="text-xs text-muted-foreground">Token</p>
+								<p class="font-mono text-3xl leading-tight font-bold tracking-[0.14em] text-primary">{exam.token}</p>
 							</div>
-							<h4 class="text-xs font-bold text-foreground line-clamp-1 mt-1" title={exam.title}>{exam.title}</h4>
-							<p class="text-xs text-muted-foreground flex items-center gap-1">
-								<Users class="w-3 h-3" /> {exam.participants?.length || 0} Siswa Terdaftar
-							</p>
+							<div class="flex">
+								<Button variant="ghost" size="icon" aria-label="Salin token" title="Salin token" onclick={() => copyToken(exam.token!)}><Copy /></Button>
+								<Button variant="ghost" size="icon" aria-label="Acak ulang token" title="Acak ulang token" onclick={() => handleRegenerateToken(exam.id)}><RefreshCw /></Button>
+							</div>
 						</div>
-
-						<!-- Token Box -->
-						{#if exam.token}
-							<div class="flex items-center justify-between bg-primary/10 border border-primary/25 rounded-xl px-3 py-2">
-								<div class="flex flex-col">
-									<span class="text-xs font-bold text-muted-foreground uppercase tracking-widest">Token Ujian Siswa</span>
-									<span class="font-mono font-black text-base text-primary tracking-widest leading-tight">{exam.token}</span>
-								</div>
-								<div class="flex items-center gap-1">
-									<button 
-										type="button" 
-										onclick={() => copyToken(exam.token!)}
-										class="p-2 hover:bg-primary/20 text-primary rounded-lg transition-all cursor-pointer"
-										title="Salin Token">
-										<Copy class="w-4 h-4" />
-									</button>
-									<button 
-										type="button" 
-										onclick={() => handleRegenerateToken(exam.id)}
-										class="p-2 hover:bg-primary/20 text-muted-foreground hover:text-primary rounded-lg transition-all cursor-pointer"
-										title="Acak Ulang Token">
-										<RefreshCw class="w-4 h-4" />
-									</button>
-								</div>
-							</div>
-						{:else}
-							<div class="flex items-center justify-between bg-muted/60 border border-border rounded-xl px-3 py-2 text-xs">
-								<span class="text-xs text-muted-foreground">Tanpa Token (Terbuka)</span>
-								<button 
-									type="button" 
-									onclick={() => handleRegenerateToken(exam.id)}
-									class="px-2.5 py-1 bg-primary/10 hover:bg-primary/20 text-primary text-xs font-bold rounded-lg transition-all cursor-pointer">
-									+ Buat Token
-								</button>
-							</div>
-						{/if}
+					{:else}
+						<div class="flex items-center justify-between gap-3">
+							<p class="text-sm text-muted-foreground">Terbuka tanpa token</p>
+							<Button variant="outline" size="sm" onclick={() => handleRegenerateToken(exam.id)}>Buat token</Button>
+						</div>
+					{/if}
+					<div class="flex flex-wrap gap-2 border-t border-border pt-4">
+						<Button variant="outline" size="sm" onclick={() => { minutes = 10; timeFor = { examId: exam.id, name: exam.title }; }}><AlarmClockPlus /> Tambah waktu</Button>
+						<Button variant="outline" size="sm" onclick={() => (announceTo = exam)}><Megaphone /> Umumkan</Button>
 					</div>
-				{/each}
-			</div>
-		{/if}
-	</div>
+				</article>
+			{/each}
+		</section>
+	{/if}
 
-	<!-- Statistics Summary Grid -->
-	<div class="grid grid-cols-1 sm:grid-cols-3 gap-5">
-		
-		<div class="bg-card border border-border rounded-2xl p-5 shadow-sm flex items-center justify-between">
-			<div class="space-y-1">
-				<span class="text-xs font-bold text-muted-foreground uppercase tracking-wider">Siswa Aktif</span>
-				<p class="text-3xl font-extrabold text-foreground">{activeCount}</p>
-			</div>
-			<div class="bg-primary/10 text-primary p-3 rounded-xl">
-				<Users class="h-6 w-6" />
-			</div>
-		</div>
-
-		<div class="bg-card border border-border rounded-2xl p-5 shadow-sm flex items-center justify-between">
-			<div class="space-y-1">
-				<span class="text-xs font-bold text-muted-foreground uppercase tracking-wider">Total Pelanggaran</span>
-				<p class="text-3xl font-extrabold text-red-500 dark:text-red-400">{totalCheats}</p>
-			</div>
-			<div class="bg-red-500/10 dark:bg-red-950/60 text-red-600 dark:text-red-450 p-3 rounded-xl border border-red-500/20 dark:border-red-900/40">
-				<AlertTriangle class="h-6 w-6" />
-			</div>
-		</div>
-
-		<div class="bg-card border border-border rounded-2xl p-5 shadow-sm flex items-center justify-between">
-			<div class="space-y-1">
-				<span class="text-xs font-bold text-muted-foreground uppercase tracking-wider">Siswa Terdaftar</span>
-				<p class="text-3xl font-extrabold text-emerald-600 dark:text-emerald-400">{Object.keys(monitoredStudents).length}</p>
-			</div>
-			<div class="bg-emerald-500/10 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 p-3 rounded-xl">
-				<UserCheck class="h-6 w-6" />
-			</div>
-		</div>
-
-	</div>
-
-	<!-- Split Workspace Panel: Monitored Students vs Audit Logs -->
-	<div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
-		
-		<!-- Left: Monitored Students Grid -->
-		<div class="lg:col-span-5 bg-card border border-border rounded-2xl p-5 shadow-sm space-y-4">
-			<div class="flex items-center justify-between border-b border-border pb-3">
-				<h3 class="text-sm font-bold text-foreground uppercase tracking-wider">Examining Students List</h3>
-				<span class="text-xs bg-muted px-2.5 py-0.5 rounded-full font-bold text-muted-foreground border border-border">{Object.keys(monitoredStudents).length} Siswa</span>
+	<div class="grid items-start gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+		<section class="rounded-3xl border border-border bg-card shadow-sm" aria-labelledby="students-title">
+			<div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border px-6 py-4">
+				<div class="flex flex-wrap items-center gap-2">
+					<h2 id="students-title" class="mr-2 font-semibold">Siswa</h2>
+					{#if publishedExams.length > 1}
+						<select aria-label="Saring ujian" bind:value={examFilter} class="field min-h-9 w-auto max-w-48 py-1">
+							<option value="">Semua ujian</option>
+							{#each publishedExams as exam}<option value={exam.id}>{exam.title}</option>{/each}
+						</select>
+					{/if}
+					{#if classes.length > 1}
+						<select aria-label="Saring kelas" bind:value={classFilter} class="field min-h-9 w-auto py-1">
+							<option value="">Semua kelas</option>
+							{#each classes as name}<option value={name}>{name}</option>{/each}
+						</select>
+					{/if}
+				</div>
+				<dl class="flex gap-5 text-sm">
+					<div class="flex gap-1.5"><dt class="text-muted-foreground">Mengerjakan</dt><dd class="font-semibold tabular-nums">{activeCount} dari {studentRows.length}</dd></div>
+					<div class="flex gap-1.5"><dt class="text-muted-foreground">Pelanggaran</dt><dd class="font-semibold tabular-nums {totalCheats ? 'text-destructive' : ''}">{totalCheats}</dd></div>
+				</dl>
 			</div>
 
-			<div class="space-y-3 max-h-[500px] overflow-y-auto pr-1">
-				{#if Object.keys(monitoredStudents).length === 0}
-					<div class="flex flex-col items-center justify-center py-10 text-muted-foreground text-center space-y-2">
-						<Users class="h-8 w-8 text-muted-foreground/40 animate-pulse" />
-						<p class="text-xs font-semibold">Tidak ada peserta ujian yang sedang aktif.</p>
-						<p class="text-xs text-muted-foreground max-w-[200px]">Data peserta akan muncul di sini secara real-time saat mereka memulai ujian.</p>
-					</div>
-				{:else}
-					{#each Object.values(monitoredStudents) as student}
-						{@const uaInfo = parseUserAgent(student.userAgent)}
-						<div class="bg-muted/30 hover:bg-muted/40 border border-border p-4 rounded-xl flex flex-col gap-3 transition-all duration-300 shadow-sm relative overflow-hidden group">
-							<!-- Top border accent for alert states -->
-							{#if student.status === 'blur'}
-								<div class="absolute top-0 left-0 right-0 h-1 bg-amber-500 animate-pulse"></div>
-							{:else if student.cheatCount > 3}
-								<div class="absolute top-0 left-0 right-0 h-1 bg-red-500"></div>
+			{#if studentRows.length === 0}
+				<p class="px-6 py-14 text-center text-sm text-muted-foreground">{Object.keys(monitoredStudents).length ? 'Tidak ada siswa yang cocok dengan saringan ini.' : 'Peserta muncul di sini setelah ujian diterbitkan.'}</p>
+			{:else}
+				<ul class="max-h-[36rem] divide-y divide-border overflow-y-auto">
+					{#each studentRows as [key, student] (key)}
+						{@const ua = parseUserAgent(student.userAgent)}
+						{@const state = statusOf(student)}
+						{@const left = remaining(student)}
+						<li class="flex flex-wrap items-center gap-x-4 gap-y-2 px-6 py-3.5 sm:flex-nowrap {student.status === 'blur' ? 'bg-amber-500/8' : ''}">
+							<span class="h-2.5 w-2.5 shrink-0 rounded-full {state.dot}" aria-hidden="true"></span>
+							<div class="min-w-0 flex-1">
+								<p class="flex flex-wrap items-center gap-x-2 gap-y-1">
+									<span class="truncate font-semibold">{student.name}</span>
+									{#if student.className}<span class="text-xs text-muted-foreground">{student.className}</span>{/if}
+									{#if student.cheated}<span class="rounded-md bg-destructive px-2 py-0.5 text-xs font-bold text-destructive-foreground">CURANG</span>
+									{:else if student.cheatCount > 0}<span class="whitespace-nowrap rounded-md bg-red-500/12 px-2 py-0.5 text-xs font-semibold text-destructive">{student.cheatCount} pelanggaran</span>{/if}
+								</p>
+								<p class="truncate text-xs text-muted-foreground">
+									{state.label}{student.lastActive !== '-' ? `, ${student.lastActive}` : ''}{#if student.examTitle}<span class="hidden sm:inline">. {student.examTitle}</span>{/if}
+								</p>
+							</div>
+							{#if ua.device !== 'unknown'}
+								<p class="hidden text-right text-xs text-muted-foreground min-[1760px]:block" title={student.userAgent}>{ua.browser}, {ua.os}<span class="block tabular-nums">{student.ipAddress}</span></p>
 							{/if}
-							
-							<div class="flex items-start justify-between gap-4">
-								<div class="space-y-0.5 min-w-0 flex-1">
-									<div class="flex items-center space-x-2">
-										<p class="text-xs font-bold text-foreground truncate">{student.name}</p>
-										<!-- Realtime Active Status Dot -->
-										<span class="relative flex h-2 w-2">
-											{#if student.status === 'active' || student.status === 'started'}
-												<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-												<span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-											{:else if student.status === 'blur'}
-												<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-												<span class="relative inline-flex rounded-full h-2 w-2 bg-amber-500 animate-pulse"></span>
-											{:else if student.status === 'submitted'}
-												<span class="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
-											{:else}
-												<span class="relative inline-flex rounded-full h-2 w-2 bg-zinc-400"></span>
-											{/if}
-										</span>
-									</div>
-									<p class="text-xs text-muted-foreground truncate">{student.email}</p>
-									{#if student.examTitle}
-										<p class="text-xs font-semibold text-primary truncate mt-1 flex items-center">
-											<FileText class="h-3 w-3 mr-1 shrink-0" />
-											<span>{student.examTitle}</span>
-										</p>
-									{/if}
-								</div>
-
-								<div class="flex flex-col items-end shrink-0 gap-1.5">
-									<!-- Status Badge -->
-									<span class="px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider border
-										{student.status === 'active' || student.status === 'started' ? 'bg-emerald-500/10 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border-emerald-500/20 dark:border-emerald-900/50' : ''}
-										{student.status === 'blur' ? 'bg-amber-500/10 dark:bg-amber-950/20 text-amber-600 dark:text-amber-400 border-amber-500/20 dark:border-amber-900/50' : ''}
-										{student.status === 'idle' ? 'bg-muted text-muted-foreground border-border' : ''}
-										{student.status === 'submitted' ? 'bg-blue-500/10 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border-blue-500/20 dark:border-blue-900/50' : ''}
-									">
-										{student.status}
-									</span>
-
-									<!-- Cheat Warnings Badge -->
-									{#if student.cheated}
-										<span class="px-2 py-0.5 rounded-md text-xs font-black bg-destructive text-destructive-foreground">CURANG</span>
-									{/if}
-									{#if student.cheatCount > 0}
-										<span class="px-2 py-0.5 rounded-full text-xs font-bold bg-red-500/10 dark:bg-red-950/60 border border-red-500/30 dark:border-red-900 text-red-700 dark:text-red-300 flex items-center space-x-1 animate-bounce">
-											<AlertTriangle class="h-2.5 w-2.5" />
-											<span>{student.cheatCount} Kecurangan</span>
-										</span>
-									{/if}
-								</div>
-							</div>
-
-							<!-- Metadatas Row (IP, User Agent Device) -->
-							<div class="flex flex-wrap items-center gap-2 pt-2 border-t border-border/60">
-								<!-- IP Badge -->
-								<div class="bg-muted/70 text-muted-foreground border border-border px-2 py-0.5 rounded-md text-xs flex items-center font-mono" title="IP Address">
-									<Globe class="h-2.5 w-2.5 mr-1 text-muted-foreground" />
-									<span>{student.ipAddress || '-'}</span>
-								</div>
-
-								<!-- Device User-Agent Info -->
-								{#if uaInfo.device !== 'unknown'}
-									<div class="bg-muted/70 text-muted-foreground border border-border px-2 py-0.5 rounded-md text-xs flex items-center" title={student.userAgent}>
-											{#if uaInfo.device === 'desktop'}
-												<Monitor class="h-2.5 w-2.5 mr-1 text-muted-foreground" />
-											{:else if uaInfo.device === 'mobile'}
-												<Smartphone class="h-2.5 w-2.5 mr-1 text-muted-foreground" />
-											{:else}
-												<Laptop class="h-2.5 w-2.5 mr-1 text-muted-foreground" />
-											{/if}
-											<span>{uaInfo.browser} ({uaInfo.os})</span>
-									</div>
-								{:else}
-									<div class="bg-muted/70 text-muted-foreground border border-border px-2 py-0.5 rounded-md text-xs flex items-center" title="Unknown Device">
-										<Monitor class="h-2.5 w-2.5 mr-1 text-muted-foreground" />
-										<span>{uaInfo.browser}</span>
-									</div>
-								{/if}
-								
-								<!-- Heartbeat Clock -->
-								<div class="text-xs text-muted-foreground flex items-center ml-auto">
-									<Clock class="h-3 w-3 mr-1 text-muted-foreground" />
-									<span>{student.lastActive}</span>
-								</div>
-							</div>
-
-							<!-- Force Submit Action (only for active students) -->
-							{#if student.status === 'active' || student.status === 'started' || student.status === 'blur'}
-								<div class="border-t border-border/60 pt-2">
-									<button
-										onclick={() => forceSubmitStudent(student)}
-										disabled={forceSubmitLoading === student.email}
-										class="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all duration-200 cursor-pointer
-											{forceSubmitLoading === student.email
-												? 'bg-muted text-muted-foreground cursor-not-allowed'
-												: 'bg-red-500/10 hover:bg-red-500/20 text-red-700 dark:text-red-400 border border-red-500/30 hover:border-red-500/60'}"
-										title="Paksa kumpulkan ujian siswa ini"
-									>
-										<Zap class="h-3 w-3" />
-										<span>{forceSubmitLoading === student.email ? 'Memproses...' : 'Force Submit'}</span>
-									</button>
+							{#if student.total && student.status !== 'registered'}
+								<div class="order-last ml-6 w-full text-xs text-muted-foreground tabular-nums sm:order-none sm:ml-0 sm:w-40">
+									<p class="flex justify-between gap-2 whitespace-nowrap"><span><span class="font-semibold text-foreground">{student.answered ?? 0}</span>/{student.total} soal</span><span class={left === 'waktu habis' ? 'text-destructive' : ''}>{left}</span></p>
+									<div class="mt-1 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Soal terjawab" aria-valuemin="0" aria-valuemax={student.total} aria-valuenow={student.answered ?? 0}><div class="h-full rounded-full bg-primary" style="width: {((student.answered ?? 0) / student.total) * 100}%"></div></div>
+									{#if student.extraMinutes}<p class="mt-0.5">ditambah {student.extraMinutes} mnt</p>{/if}
 								</div>
 							{/if}
-						</div>
+							{#if student.userId && student.examId && !['submitted', 'graded'].includes(student.status)}
+								<Button variant="ghost" size="icon" aria-label="Tambah waktu {student.name}" title="Tambah waktu" onclick={() => { minutes = 10; timeFor = { examId: student.examId!, name: student.name, userId: student.userId }; }}><AlarmClockPlus /></Button>
+							{/if}
+							{#if isWorking(student)}
+								<Button variant="outline" size="sm" disabled={forceSubmitLoading === student.email} onclick={() => forceSubmitStudent(student)}>
+									{forceSubmitLoading === student.email ? 'Memproses...' : 'Kumpulkan'}
+								</Button>
+							{/if}
+						</li>
 					{/each}
-				{/if}
-			</div>
-		</div>
+				</ul>
+			{/if}
+		</section>
 
-		<!-- Right: Real-time Audit Logs -->
-		<div class="lg:col-span-7 bg-card border border-border rounded-2xl p-5 shadow-sm flex flex-col justify-between space-y-4">
-			<div class="flex items-center justify-between border-b border-border pb-3">
-				<div class="flex items-center space-x-2">
-					<span class="relative flex h-2.5 w-2.5">
-						<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-						<span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500"></span>
-					</span>
-					<h3 class="text-sm font-bold text-foreground uppercase tracking-wider">Activity Audit Logs (Live)</h3>
-				</div>
-				
-				<div class="flex items-center gap-2">
-					<button 
-						onclick={exportAuditLogs}
-						class="text-xs bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center space-x-1">
-						<Download class="h-3 w-3" />
-						<span>Export Excel</span>
-					</button>
-					<button 
-						onclick={clearLogs}
-						class="text-xs bg-muted hover:bg-muted/80 text-foreground border border-border px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center space-x-1">
-						<Trash2 class="h-3 w-3" />
-						<span>Clear Logs</span>
-					</button>
+		<section class="rounded-3xl border border-border bg-card shadow-sm" aria-labelledby="log-title">
+			<div class="flex items-center justify-between gap-3 border-b border-border py-2.5 pr-3 pl-6">
+				<h2 id="log-title" class="font-semibold">Aktivitas</h2>
+				<div class="flex gap-1">
+					<Button variant="ghost" size="sm" onclick={exportAuditLogs}><Download /> Ekspor Excel</Button>
+					<Button variant="ghost" size="sm" onclick={clearLogs}>Bersihkan</Button>
 				</div>
 			</div>
-
-			<!-- Logs viewport -->
-			<div class="bg-muted/30 border border-border rounded-xl p-4 h-[430px] overflow-y-auto space-y-2.5 font-mono text-xs scrollbar-thin">
-				{#if auditLogs.length === 0}
-					<div class="flex flex-col items-center justify-center h-full text-muted-foreground italic space-y-2">
-						<FileText class="h-8 w-8 text-muted-foreground" />
-						<span>Belum ada log aktivitas real-time yang terdeteksi.</span>
-					</div>
-				{:else}
-					{#each auditLogs as log}
-						<div class="p-2.5 rounded-lg border leading-relaxed flex items-start space-x-2.5 transition-all duration-300
-							{log.type === 'warning' ? 'bg-red-500/10 dark:bg-red-950/20 border-red-500/20 dark:border-red-900/40 text-red-600 dark:text-red-300' : ''}
-							{log.type === 'success' ? 'bg-emerald-500/10 dark:bg-emerald-950/20 border-emerald-500/20 dark:border-emerald-900/40 text-emerald-600 dark:text-emerald-300' : ''}
-							{log.type === 'info' ? 'bg-muted border border-border text-muted-foreground' : ''}
-						">
-							<span class="text-muted-foreground select-none">[{log.time}]</span>
-							<div class="space-y-1">
-								<p class="font-bold text-foreground">{log.name} ({log.email})</p>
-								<p class="text-foreground">{log.event}</p>
-							</div>
-						</div>
+			{#if auditLogs.length === 0}
+				<p class="px-6 py-14 text-center text-sm text-muted-foreground">Belum ada aktivitas.</p>
+			{:else}
+				<ol class="max-h-[36rem] divide-y divide-border overflow-y-auto">
+					{#each auditLogs as log (log.id)}
+						<li class="flex gap-4 px-6 py-3 text-sm">
+							<time class="shrink-0 pt-px text-xs text-muted-foreground tabular-nums">{log.time}</time>
+							<p class="min-w-0"><span class="font-semibold">{log.name}</span> <span class={log.type === 'warning' ? 'text-destructive' : 'text-muted-foreground'}>{log.event.replace(/^Siswa /, '')}</span></p>
+						</li>
 					{/each}
-				{/if}
-			</div>
-
-			<div class="text-xs text-muted-foreground flex items-center justify-between px-1">
-				<span>Audit logs diperbarui secara otomatis via koneksi WebSocket yang aktif.</span>
-				<span>Total Log: {auditLogs.length}</span>
-			</div>
-		</div>
-
+				</ol>
+			{/if}
+		</section>
 	</div>
 
+	<KioskLauncher />
 </div>
+
+<Modal bind:open={() => timeFor !== null, (v) => { if (!v) timeFor = null; }} title="Tambah waktu" description={timeFor?.userId ? `Untuk ${timeFor.name}.` : `Untuk semua siswa di ${timeFor?.name ?? ''} yang belum mengumpulkan.`}>
+	<form id="time-form" onsubmit={(e) => { e.preventDefault(); addTime(); }}>
+		<label for="extra-minutes" class="mb-1.5 block text-sm font-semibold">Tambahan (menit)</label>
+		<div class="flex flex-wrap items-center gap-2">
+			<input id="extra-minutes" type="number" min="1" max="180" required bind:value={minutes} class="field w-28" />
+			{#each [5, 10, 15, 30] as preset}
+				<Button variant={minutes === preset ? 'default' : 'outline'} onclick={() => (minutes = preset)}>{preset}</Button>
+			{/each}
+		</div>
+		<p class="mt-3 text-xs text-muted-foreground">Hitung mundur di layar siswa langsung berubah. Tambahan waktu tercatat di log aktivitas.</p>
+	</form>
+	{#snippet footer()}
+		<Button variant="outline" onclick={() => (timeFor = null)}>Batal</Button>
+		<Button type="submit" form="time-form" disabled={sending}>Tambah {minutes || ''} menit</Button>
+	{/snippet}
+</Modal>
+
+<Modal bind:open={() => announceTo !== null, (v) => { if (!v) announceTo = null; }} title="Umumkan ke siswa" description="Tampil di layar siswa yang sedang membuka {announceTo?.title ?? 'ujian'}.">
+	<form id="announce-form" onsubmit={(e) => { e.preventDefault(); announce(); }}>
+		<label for="announce-text" class="mb-1.5 block text-sm font-semibold">Isi pengumuman</label>
+		<textarea id="announce-text" bind:value={message} required maxlength="300" rows="3" placeholder="Soal nomor 12: angka 5 pada tabel seharusnya 50." class="field"></textarea>
+		<p class="mt-1.5 text-right text-xs text-muted-foreground tabular-nums">{message.length}/300</p>
+	</form>
+	{#snippet footer()}
+		<Button variant="outline" onclick={() => (announceTo = null)}>Batal</Button>
+		<Button type="submit" form="announce-form" disabled={sending || !message.trim()}>Kirim</Button>
+	{/snippet}
+</Modal>

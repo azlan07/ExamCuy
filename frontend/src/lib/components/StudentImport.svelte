@@ -1,14 +1,20 @@
 <script lang="ts">
+	import { Download } from 'lucide-svelte';
+	import { Button, buttonVariants } from '#lib/components/shadcn/ui/button/index.js';
 	import { authStore } from '#lib';
 	import { getApiUrl } from '#lib/config.js';
-	import { apiError, parseCsv } from '#lib/utils.ts';
+	import { parseCsv } from '#lib/csv.js';
+	import { apiError } from '#lib/utils.ts';
 
 	let { onDone }: { onDone: () => void } = $props();
 	let busy = $state('');
 	let summary = $state('');
 	let failed = $state<{ row: number; email: string; reason: string }[]>([]);
 
-	const template = 'data:text/csv;charset=utf-8,' + encodeURIComponent('nama,email,password\nBudi Santoso,budi@sekolah.sch.id,ganti-password-1\n');
+	const template = 'data:text/csv;charset=utf-8,' + encodeURIComponent('nama,nis,kelas,password\nBudi Santoso,20260001,7A,\nSiti Rahma,20260002,7A,\n');
+
+	// Rows without a password get one nobody knows; the printed login cards replace it.
+	const randomPassword = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 	async function upload(event: Event) {
 		const input = event.target as HTMLInputElement;
@@ -20,12 +26,12 @@
 		try {
 			const [header, ...rows] = parseCsv(await new Response(file).text());
 			const column = (...names: string[]) => header.findIndex((h) => names.includes(h.toLowerCase()));
-			const [name, email, password] = [column('nama', 'name'), column('email'), column('password', 'kata sandi')];
-			if (name < 0 || email < 0 || password < 0 || !rows.length) throw new Error('Kolom wajib: nama, email, password (lihat template)');
+			const [name, email, className, password] = [column('nama', 'name'), column('nis', 'nisn', 'email', 'username'), column('kelas', 'class', 'rombel'), column('password', 'kata sandi')];
+			if (name < 0 || email < 0 || !rows.length) throw new Error('Kolom wajib: nama dan nis atau email (lihat template)');
 			// Small batches: password hashing is slow on a small server.
 			for (let start = 0; start < rows.length; start += 50) {
 				busy = `Mengimpor ${start} dari ${rows.length}...`;
-				const users = rows.slice(start, start + 50).map((r) => ({ name: r[name] ?? '', email: r[email] ?? '', password: r[password] ?? '' }));
+				const users = rows.slice(start, start + 50).map((r) => ({ name: r[name] ?? '', email: r[email] ?? '', class_name: r[className] ?? '', password: r[password] || randomPassword() }));
 				const res = await authStore.authFetch(getApiUrl('/api/v1/users/import'), {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
@@ -48,18 +54,25 @@
 	}
 </script>
 
-<div class="bg-card border border-border rounded-2xl p-4 space-y-2 text-sm">
-	<div class="flex flex-wrap items-center gap-3">
-		<label class="font-bold" for="student-csv">Impor siswa dari CSV</label>
-		<input id="student-csv" type="file" accept=".csv,text/csv" disabled={!!busy} onchange={upload} class="text-xs max-w-full" />
-		<a href={template} download="template_siswa.csv" class="text-xs font-bold text-primary underline">Unduh template</a>
+<section class="rounded-3xl border border-border bg-card px-6 py-4 shadow-sm" aria-label="Impor siswa">
+	<div class="flex flex-wrap items-center justify-between gap-3">
+		<div>
+			<h2 class="font-semibold">Impor siswa dari CSV</h2>
+			<p role="status" class="text-sm text-muted-foreground">{busy || summary || 'Satu baris per siswa: nama, NIS atau email, dan kelas. Kata sandi boleh kosong, lalu buat kartu loginnya di bawah.'}</p>
+		</div>
+		<div class="flex flex-wrap gap-2">
+			<Button variant="ghost" href={template} download="template_siswa.csv"><Download /> Unduh template</Button>
+			<label class={buttonVariants({ variant: 'outline' }) + (busy ? ' pointer-events-none opacity-50' : ' cursor-pointer')}>
+				Pilih file
+				<input id="student-csv" type="file" accept=".csv,text/csv" disabled={!!busy} onchange={upload} class="sr-only" />
+			</label>
+		</div>
 	</div>
-	<p role="status" class="text-xs text-muted-foreground">{busy || summary}</p>
 	{#if failed.length}
-		<ul class="text-xs text-destructive max-h-40 overflow-y-auto">
+		<ul class="mt-3 max-h-40 overflow-y-auto border-t border-border pt-3 text-sm text-destructive">
 			{#each failed as f}
-				<li>Baris {f.row} ({f.email || 'tanpa email'}): {f.reason}</li>
+				<li>Baris {f.row} ({f.email || 'tanpa NIS'}): {f.reason}</li>
 			{/each}
 		</ul>
 	{/if}
-</div>
+</section>

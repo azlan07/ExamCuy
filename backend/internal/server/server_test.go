@@ -58,7 +58,7 @@ func setup(t *testing.T) *env {
 	if err := handler.BootstrapAdmin(ctx, db, "admin@test.local", "password123"); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{JWTSecret: "test-secret-0123456789", CORSOrigins: []string{"http://localhost:5173"}}
+	cfg := &config.Config{JWTSecret: "test-secret-0123456789", UploadDir: t.TempDir(), CORSOrigins: []string{"http://localhost:5173"}}
 	e, hub := server.New(cfg, db)
 	ts := httptest.NewServer(e)
 	t.Cleanup(func() { ts.Close(); db.Close() })
@@ -163,8 +163,8 @@ func (x exam) answers() obj {
 
 func TestFlow(t *testing.T) {
 	e := setup(t)
-	teacher, teacherRefresh := e.login("teacher@examify.com", "password")
-	siswa, siswaRefresh := e.login("siswa@examify.com", "password")
+	teacher, teacherRefresh := e.login("teacher@cuyexam.test", "password")
+	siswa, siswaRefresh := e.login("siswa@cuyexam.test", "password")
 	admin, _ := e.login("admin@test.local", "password123") // AUD-028
 	x := e.makeExam(teacher, nil)
 	base := "/api/v1/exams/" + x.id
@@ -377,7 +377,7 @@ func TestFlow(t *testing.T) {
 		e.t = t
 		e.expect(400, "POST", "/api/v1/exams", teacher, obj{"title": "", "duration": -5})
 		e.expect(400, "POST", "/api/v1/users", admin, obj{"email": "a@b.co", "name": "", "password": "", "role": "student"})
-		e.expect(409, "POST", "/api/v1/users", admin, obj{"email": "siswa@examify.com", "name": "x", "password": "password123", "role": "student"})
+		e.expect(409, "POST", "/api/v1/users", admin, obj{"email": "siswa@cuyexam.test", "name": "x", "password": "password123", "role": "student"})
 		e.expect(400, "GET", "/api/v1/exams/not-a-uuid", teacher, nil)
 		e.expect(400, "POST", "/api/v1/questions", teacher, obj{"type": "multiple_choice", "content": "x", "points": 1})
 		// update path used to re-read a consumed body
@@ -413,7 +413,7 @@ func TestFlow(t *testing.T) {
 		e.expect(401, "GET", "/api/v1/exams", siswaRefresh, nil)
 		e.expect(401, "POST", "/api/v1/auth/refresh", "", obj{"refresh_token": siswa})
 		e.expect(200, "POST", "/api/v1/auth/refresh", "", obj{"refresh_token": siswaRefresh})
-		e.ok("PUT", "/api/v1/users/d3b07384-d113-4ec5-a55d-e0c159828552", admin, obj{"email": "teacher@examify.com", "name": "T", "role": "student"})
+		e.ok("PUT", "/api/v1/users/d3b07384-d113-4ec5-a55d-e0c159828552", admin, obj{"email": "teacher@cuyexam.test", "name": "T", "role": "student"})
 		e.expect(401, "GET", "/api/v1/questions", teacher, nil)
 		e.expect(401, "POST", "/api/v1/auth/refresh", "", obj{"refresh_token": teacherRefresh})
 		e.ok("POST", "/api/v1/auth/logout", siswa, nil)
@@ -462,8 +462,8 @@ func waitFor(t *testing.T, c *websocket.Conn, kind string) obj {
 
 func TestLockdownOwnershipImport(t *testing.T) {
 	e := setup(t)
-	teacher, _ := e.login("teacher@examify.com", "password")
-	siswa, _ := e.login("siswa@examify.com", "password")
+	teacher, _ := e.login("teacher@cuyexam.test", "password")
+	siswa, _ := e.login("siswa@cuyexam.test", "password")
 	admin, _ := e.login("admin@test.local", "password123")
 	e.ok("POST", "/api/v1/users", admin, obj{"email": "guru2@test.local", "name": "Guru Dua", "role": "teacher", "password": "password123"})
 	other, _ := e.login("guru2@test.local", "password123")
@@ -487,8 +487,10 @@ func TestLockdownOwnershipImport(t *testing.T) {
 	}
 	report("a", "tab_hidden") // retry of the same report
 	report("p", "clipboard_paste")
-	report("f", "fullscreen_unavailable") // logged, never a strike
-	report("b", "window_blur")
+	for _, kind := range []string{"fullscreen_unavailable", "devtools_open", "screenshot", "multi_screen"} {
+		report(kind, kind) // logged, never a strike
+	}
+	report("b", "still_away")
 	if _, n, c := row(); n != 2 || c {
 		t.Fatalf("after two strikes: %d %v", n, c)
 	}
@@ -507,6 +509,31 @@ func TestLockdownOwnershipImport(t *testing.T) {
 	if s, n, c := row(); s != "started" || n != 0 || c {
 		t.Errorf("reopened: %s %d %v", s, n, c)
 	}
+
+	t.Run("a second device replaces the first and alerts the teacher", func(t *testing.T) {
+		e.t = t
+		first := e.dial(siswa, x.id+"&device=lab-1")
+		defer first.Close()
+		send(t, first, "ping", nil)
+		waitFor(t, first, "pong")
+		second := e.dial(siswa, x.id+"&device=hp-1")
+		defer second.Close()
+		waitFor(t, first, "session_replaced")
+		for w := (obj{}); w["kind"] != "multi_device"; {
+			w = waitFor(t, tc, "cheat_warning")
+		}
+		send(t, second, "ping", nil)
+		waitFor(t, second, "pong")
+		same := e.dial(siswa, x.id+"&device=hp-1") // a reconnect of the same device replaces nobody
+		defer same.Close()
+		send(t, second, "ping", nil)
+		waitFor(t, second, "pong")
+		var logged int
+		_ = e.db.QueryRow(context.Background(), "SELECT count(*) FROM audit_logs WHERE exam_id=$1 AND event_type='multi_device'", x.id).Scan(&logged)
+		if _, n, _ := row(); logged != 1 || n != 0 {
+			t.Errorf("logged %d times, %d strikes", logged, n)
+		}
+	})
 
 	// without lockdown, strikes are counted but never end the exam
 	y := e.makeExam(teacher, nil)

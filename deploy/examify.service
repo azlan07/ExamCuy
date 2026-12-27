@@ -1,11 +1,14 @@
 [Unit]
-Description=Examify CBT
+Description=cuyexam
 After=network-online.target postgresql.service
 Wants=network-online.target
 Requires=postgresql.service
 
 [Service]
 User=examify
+# Uploaded images and audio. An env file line with UPLOAD_DIR overrides this.
+Environment=UPLOAD_DIR=/var/lib/examify
+StateDirectory=examify
 EnvironmentFile=/etc/examify/examify.env
 ExecStart=/opt/examify/server
 WorkingDirectory=/opt/examify

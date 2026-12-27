@@ -1,5 +1,5 @@
 /**
- * Robust Enterprise WebSocket Client for Examify CBT
+ * Robust Enterprise WebSocket Client for cuyexam
  * Features:
  * - Exponential backoff reconnection with jitter
  * - Offline message queue (zero lost answer sync events during network blips)

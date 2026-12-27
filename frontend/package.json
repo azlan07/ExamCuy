@@ -14,6 +14,7 @@
 		"test:e2e": "playwright test"
 	},
 	"devDependencies": {
+		"@fontsource-variable/plus-jakarta-sans": "^5.3.1",
 		"@internationalized/date": "^3.12.4",
 		"@lucide/svelte": "^1.94.0",
 		"@playwright/test": "^1",
@@ -27,7 +28,6 @@
 		"core-js": "^3",
 		"lightningcss": "^1.32.0",
 		"lucide-svelte": "^1.0.1",
-		"mode-watcher": "^1.1.0",
 		"postcss": "^8.5.15",
 		"svelte": "^5.63.0",
 		"svelte-check": "^4.8.1",
@@ -41,7 +41,8 @@
 	"dependencies": {
 		"@tiptap/core": "^3.35.3",
 		"@tiptap/starter-kit": "^3.35.3",
-		"exceljs": "^4.4.0"
+		"exceljs": "^4.4.0",
+		"katex": "^0.19.1"
 	},
 	"imports": {
 		"#lib": "./src/lib/index.js",

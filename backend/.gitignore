@@ -23,3 +23,6 @@ bin/
 .vscode/
 *.swp
 *~
+
+# Uploaded media in development
+uploads/

@@ -20,12 +20,19 @@
 		Code2, 
 		Eye,
 		Pilcrow,
-		Link as LinkIcon
+		Sigma,
+		Volume2,
+		LoaderCircle
 	} from 'lucide-svelte';
+	import { toast } from 'svelte-sonner';
+	import RichText from '#lib/components/RichText.svelte';
+	import FormulaPad from './FormulaPad.svelte';
+	import { hasMath } from '#lib/math.js';
+	import { isAudio, uploadMedia } from '#lib/media.ts';
 
 	let { 
 		content = '', 
-		placeholder = 'Ketik isi soal di sini atau beralih ke Mode HTML...', 
+		placeholder = 'Memuat editor...', 
 		onUpdate, 
 		disabled = false 
 	}: {
@@ -42,8 +49,10 @@
 	// Editor states
 	let isHtmlMode = $state(false);
 	let rawHtml = $state('');
-	let showImageDialog = $state(false);
-	let imageUrlInput = $state('');
+	let formulaOpen = $state(false);
+	let uploading = $state(false);
+	let imageInput = $state<HTMLInputElement>();
+	let audioInput = $state<HTMLInputElement>();
 
 	// Active states for toolbar highlight
 	let isBold = $state(false);
@@ -126,17 +135,43 @@
 				}
 			});
 
+			const Audio = Node.create({
+				name: 'audio',
+				group: 'block',
+				draggable: true,
+				atom: true,
+				addAttributes: () => ({ src: { default: null } }),
+				parseHTML: () => [{ tag: 'audio[src]' }],
+				renderHTML: ({ HTMLAttributes }) => ['audio', mergeAttributes(HTMLAttributes, { controls: 'controls' })]
+			});
+
+			// A pasted screenshot is uploaded instead of ending up as a huge inline image.
+			const takeFiles = (files?: FileList | null) => {
+				const media = [...(files ?? [])].filter((f) => /^(image|audio)\//.test(f.type));
+				media.reduce((queue, file) => queue.then(() => insertFile(file)), Promise.resolve());
+				return media.length > 0;
+			};
+
 			editor = new Editor({
 				element: editorEl!,
 				content,
 				editable: !disabled,
+				editorProps: {
+					handlePaste: (_view: unknown, event: ClipboardEvent) => !event.clipboardData?.getData('text/plain') && takeFiles(event.clipboardData?.files),
+					handleDrop: (_view: unknown, event: DragEvent) => {
+						const taken = takeFiles(event.dataTransfer?.files);
+						if (taken) event.preventDefault();
+						return taken;
+					}
+				},
 				extensions: [
 					StarterKit.configure({
 						heading: { levels: [1, 2, 3] },
 						codeBlock: false
 					}),
 					Underline,
-					CustomImage
+					CustomImage,
+					Audio
 				],
 				onUpdate: ({ editor: ed }: any) => {
 					const html = ed.getHTML();
@@ -206,20 +241,35 @@
 		charCount = rawHtml.length;
 	}
 
-	function insertImage() {
-		if (!imageUrlInput.trim()) return;
-		if (editor) {
-			editor.chain().focus().insertContent(`<img src="${imageUrlInput.trim()}" alt="Gambar Soal" />`).run();
+	function insertHtml(html: string) {
+		if (editor && !isHtmlMode) {
+			editor.chain().focus().insertContent(html).run();
 		} else {
-			rawHtml += `<img src="${imageUrlInput.trim()}" alt="Gambar Soal" />`;
+			rawHtml += html;
 			onUpdate?.(rawHtml);
 		}
-		imageUrlInput = '';
-		showImageDialog = false;
+	}
+
+	async function insertFile(file: File) {
+		uploading = true;
+		try {
+			const url = await uploadMedia(file);
+			insertHtml(isAudio(url) ? `<audio controls src="${url}"></audio><p></p>` : `<img src="${url}" alt="Gambar soal">`);
+		} catch (e: any) {
+			toast.error(e.message);
+		} finally {
+			uploading = false;
+		}
+	}
+
+	async function pickFile(event: Event) {
+		const input = event.currentTarget as HTMLInputElement;
+		if (input.files?.[0]) await insertFile(input.files[0]);
+		input.value = '';
 	}
 </script>
 
-<div class="tiptap-editor-container border border-border rounded-2xl overflow-hidden bg-background shadow-sm transition-all focus-within:ring-2 focus-within:ring-primary/40 focus-within:border-primary">
+<div class="tiptap-editor-container border border-input rounded-xl overflow-hidden bg-card transition-ui focus-within:ring-2 focus-within:ring-primary/40 focus-within:border-primary">
 	
 	<!-- Top Toolbar -->
 	<div class="editor-toolbar flex flex-wrap items-center justify-between gap-1 p-2 bg-muted/50 border-b border-border text-foreground select-none">
@@ -234,9 +284,9 @@
 					type="button" 
 					onclick={() => editor?.chain().focus().setParagraph().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {(!isH1 && !isH2 && !isH3) ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
-					title="Paragraf Normal">
-					<Pilcrow class="h-3.5 w-3.5" />
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {(!isH1 && !isH2 && !isH3) ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					title="Paragraf biasa">
+					<Pilcrow class="h-4 w-4" />
 				</button>
 
 				<!-- Headings -->
@@ -244,27 +294,27 @@
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleHeading({ level: 1 }).run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isH1 ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isH1 ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
 					title="Judul 1 (H1)">
-					<Heading1 class="h-3.5 w-3.5" />
+					<Heading1 class="h-4 w-4" />
 				</button>
 
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isH2 ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isH2 ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
 					title="Judul 2 (H2)">
-					<Heading2 class="h-3.5 w-3.5" />
+					<Heading2 class="h-4 w-4" />
 				</button>
 
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleHeading({ level: 3 }).run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isH3 ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isH3 ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
 					title="Judul 3 (H3)">
-					<Heading3 class="h-3.5 w-3.5" />
+					<Heading3 class="h-4 w-4" />
 				</button>
 
 				<span class="w-[1px] h-4 bg-border mx-1"></span>
@@ -274,45 +324,45 @@
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleBold().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isBold ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isBold ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
 					title="Tebal (Ctrl+B)">
-					<Bold class="h-3.5 w-3.5" />
+					<Bold class="h-4 w-4" />
 				</button>
 
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleItalic().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isItalic ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isItalic ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
 					title="Miring (Ctrl+I)">
-					<Italic class="h-3.5 w-3.5" />
+					<Italic class="h-4 w-4" />
 				</button>
 
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleMark('underline').run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isUnderline ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isUnderline ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
 					title="Garis Bawah (Ctrl+U)">
-					<UnderlineIcon class="h-3.5 w-3.5" />
+					<UnderlineIcon class="h-4 w-4" />
 				</button>
 
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleStrike().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isStrike ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
-					title="Coret (Strikethrough)">
-					<Strikethrough class="h-3.5 w-3.5" />
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isStrike ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					title="Coret">
+					<Strikethrough class="h-4 w-4" />
 				</button>
 
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleCode().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isCode ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isCode ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
 					title="Kode Inline">
-					<Code class="h-3.5 w-3.5" />
+					<Code class="h-4 w-4" />
 				</button>
 
 				<span class="w-[1px] h-4 bg-border mx-1"></span>
@@ -322,58 +372,77 @@
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleBulletList().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isBulletList ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
-					title="Daftar Poin (Bullet List)">
-					<List class="h-3.5 w-3.5" />
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isBulletList ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					title="Daftar poin">
+					<List class="h-4 w-4" />
 				</button>
 
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleOrderedList().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isOrderedList ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
-					title="Daftar Nomor (Numbered List)">
-					<ListOrdered class="h-3.5 w-3.5" />
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isOrderedList ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					title="Daftar nomor">
+					<ListOrdered class="h-4 w-4" />
 				</button>
 
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().toggleBlockquote().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isBlockquote ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
-					title="Kutipan (Blockquote)">
-					<Quote class="h-3.5 w-3.5" />
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {isBlockquote ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					title="Kutipan">
+					<Quote class="h-4 w-4" />
 				</button>
 
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().setHorizontalRule().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
-					title="Garis Pembatas (Divider)">
-					<Minus class="h-3.5 w-3.5" />
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
+					title="Garis pembatas">
+					<Minus class="h-4 w-4" />
 				</button>
 
 				<span class="w-[1px] h-4 bg-border mx-1"></span>
 
-				<!-- Image Button -->
+				<!-- Image, audio and formula: labelled, since these are what teachers look for. -->
 				<button 
 					type="button" 
-					onclick={() => showImageDialog = !showImageDialog}
-					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
-					title="Sisipkan Gambar (URL)">
-					<ImageIcon class="h-3.5 w-3.5" />
+					onclick={() => imageInput?.click()}
+					disabled={disabled || uploading}
+					class="flex items-center gap-1.5 p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
+					title="Unggah gambar dari komputer, atau tempel hasil tangkapan layar">
+					{#if uploading}<LoaderCircle class="h-4 w-4 animate-spin" /> Mengunggah{:else}<ImageIcon class="h-4 w-4" /> Gambar{/if}
 				</button>
+				<button 
+					type="button" 
+					onclick={() => audioInput?.click()}
+					disabled={disabled || uploading}
+					class="flex items-center gap-1.5 p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
+					title="Unggah audio untuk soal menyimak (MP3, OGG, WAV, M4A)">
+					<Volume2 class="h-4 w-4" /> Audio
+				</button>
+				<button 
+					type="button" 
+					onclick={() => (formulaOpen = !formulaOpen)}
+					disabled={disabled}
+					aria-expanded={formulaOpen}
+					class="flex items-center gap-1.5 p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 {formulaOpen ? 'bg-primary/15 text-primary' : 'text-muted-foreground'}"
+					title="Sisipkan rumus matematika">
+					<Sigma class="h-4 w-4" /> Rumus
+				</button>
+				<input bind:this={imageInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" class="hidden" aria-label="Unggah gambar" onchange={pickFile} />
+				<input bind:this={audioInput} type="file" accept=".mp3,.ogg,.wav,.m4a,audio/*" class="hidden" aria-label="Unggah audio" onchange={pickFile} />
 
 				<!-- Clear Formatting -->
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-rose-500 transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
-					title="Hapus Pemformatan">
-					<Eraser class="h-3.5 w-3.5" />
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-red-500 transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
+					title="Hapus format">
+					<Eraser class="h-4 w-4" />
 				</button>
 
 				<span class="w-[1px] h-4 bg-border mx-1"></span>
@@ -383,24 +452,24 @@
 					type="button" 
 					onclick={() => editor?.chain().focus().undo().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
-					title="Undo (Ctrl+Z)">
-					<Undo class="h-3.5 w-3.5" />
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
+					title="Urungkan (Ctrl+Z)">
+					<Undo class="h-4 w-4" />
 				</button>
 
 				<button 
 					type="button" 
 					onclick={() => editor?.chain().focus().redo().run()}
 					disabled={disabled}
-					class="p-1.5 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
-					title="Redo (Ctrl+Y)">
-					<Redo class="h-3.5 w-3.5" />
+					class="p-2 rounded-lg text-xs font-semibold hover:bg-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40 text-muted-foreground"
+					title="Ulangi (Ctrl+Y)">
+					<Redo class="h-4 w-4" />
 				</button>
 			{:else}
 				<!-- HTML Mode Active Banner -->
 				<div class="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 text-xs font-mono font-medium">
-					<Code2 class="h-3.5 w-3.5" />
-					<span>Mode Editor Source HTML Aktif — Edit kode HTML langsung</span>
+					<Code2 class="h-4 w-4" />
+					<span>Mengedit kode HTML</span>
 				</div>
 			{/if}
 
@@ -411,47 +480,25 @@
 			<button 
 				type="button" 
 				onclick={toggleHtmlMode}
-				class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer border
+				class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-ui cursor-pointer border
 					{isHtmlMode 
 						? 'bg-primary text-primary-foreground border-primary shadow-sm' 
 						: 'bg-background hover:bg-muted text-foreground border-border'}"
-				title={isHtmlMode ? "Beralih ke Editor Visual" : "Beralih ke Editor HTML Source"}>
+				title={isHtmlMode ? "Kembali ke editor visual" : "Edit kode HTML"}>
 				{#if isHtmlMode}
-					<Eye class="h-3.5 w-3.5" />
-					<span>Mode Visual</span>
+					<Eye class="h-4 w-4" />
+					<span>Visual</span>
 				{:else}
-					<Code2 class="h-3.5 w-3.5" />
-					<span>Mode &lt;/&gt; HTML</span>
+					<Code2 class="h-4 w-4" />
+					<span>HTML</span>
 				{/if}
 			</button>
 		</div>
 
 	</div>
 
-	<!-- Popover Insert Image -->
-	{#if showImageDialog}
-		<div class="p-3 bg-muted/80 border-b border-border flex items-center gap-2 animate-fade-in text-xs">
-			<ImageIcon class="h-4 w-4 text-primary shrink-0" />
-			<input 
-				type="url" 
-				bind:value={imageUrlInput}
-				placeholder="Tempel tautan URL gambar (https://...)" 
-				class="flex-1 px-3 py-1.5 bg-background border border-border rounded-lg text-foreground text-xs focus:outline-none focus:border-primary"
-				onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); insertImage(); } }}
-			/>
-			<button 
-				type="button" 
-				onclick={insertImage}
-				class="px-3 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg font-bold text-xs cursor-pointer">
-				Sisipkan
-			</button>
-			<button 
-				type="button" 
-				onclick={() => { showImageDialog = false; imageUrlInput = ''; }}
-				class="px-2 py-1.5 text-muted-foreground hover:text-foreground cursor-pointer">
-				Batal
-			</button>
-		</div>
+	{#if formulaOpen}
+		<FormulaPad onInsert={(tex) => { insertHtml(tex.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')); formulaOpen = false; }} onClose={() => (formulaOpen = false)} />
 	{/if}
 
 	<!-- Editor Viewports -->
@@ -473,23 +520,19 @@
 				disabled={disabled}
 				rows="8"
 				placeholder="<p>Tulis atau tempel kode HTML soal di sini...</p>"
-				class="w-full p-3 font-mono text-xs leading-relaxed bg-background/90 text-foreground border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-all resize-y"
+				class="w-full p-3 font-mono text-xs leading-relaxed bg-background/90 text-foreground border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-ui resize-y"
 			></textarea>
 		</div>
 	{/if}
 
-	<!-- Editor Footer Status -->
-	<div class="flex items-center justify-between px-3 py-1.5 bg-muted/30 border-t border-border text-xs text-muted-foreground">
-		<div class="flex items-center gap-3 font-mono">
-			<span>{wordCount} kata</span>
-			<span>•</span>
-			<span>{charCount} karakter</span>
+	{#if hasMath(rawHtml)}
+		<div class="border-t border-border bg-muted/40 px-4 py-3">
+			<p class="mb-1 text-xs font-semibold text-muted-foreground">Yang dilihat siswa</p>
+			<RichText html={rawHtml} class="text-sm" />
 		</div>
-		<div class="flex items-center gap-1.5">
-			<span class="w-1.5 h-1.5 rounded-full {isHtmlMode ? 'bg-amber-500' : 'bg-emerald-500'}"></span>
-			<span class="uppercase tracking-wider font-semibold text-xs">{isHtmlMode ? 'HTML Source' : 'Visual WYSIWYG'}</span>
-		</div>
-	</div>
+	{/if}
+
+	<p class="border-t border-border px-4 py-1.5 text-xs text-muted-foreground tabular-nums">{wordCount} kata, {charCount} karakter</p>
 
 </div>
 
@@ -579,6 +622,17 @@
 		border-radius: 0.5rem;
 		margin: 0.5rem 0;
 		border: 1px solid var(--border);
+	}
+
+	:global(.tiptap.ProseMirror audio) {
+		display: block;
+		width: 100%;
+		max-width: 30rem;
+		margin: 0.5rem 0;
+	}
+
+	:global(.tiptap.ProseMirror .ProseMirror-selectednode) {
+		outline: 2px solid var(--primary);
 	}
 
 	:global(.tiptap.ProseMirror u) {

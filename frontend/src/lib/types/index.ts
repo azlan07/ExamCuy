@@ -1,5 +1,5 @@
 /**
- * Centralized Type Definitions for Examify CBT Platform
+ * Centralized Type Definitions for cuyexam
  * Aligned with Backend Models & PostgreSQL Schema
  */
 
@@ -10,6 +10,7 @@ export type User = {
 	email: string;
 	name: string;
 	role: Role;
+	class_name?: string;
 	is_active?: boolean;
 	created_by?: string;
 	created_at?: string;
@@ -17,7 +18,9 @@ export type User = {
 };
 
 
-export type QuestionType = 'multiple_choice' | 'essay' | 'matching';
+export type QuestionType = 'multiple_choice' | 'multiple_response' | 'true_false' | 'matching' | 'short_answer' | 'essay';
+
+export type School = { name: string; address: string; city: string; headmaster: string; headmaster_nip: string; logo_url: string };
 
 export type Option = {
 	id: string;

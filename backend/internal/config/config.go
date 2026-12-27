@@ -15,6 +15,7 @@ type Config struct {
 	JWTSecret     string
 	CORSOrigins   []string
 	StaticDir     string
+	UploadDir     string
 	MigrationsDir string
 	SeedDemo      bool
 	AdminEmail    string
@@ -28,6 +29,7 @@ func Load() *Config {
 		JWTSecret:     os.Getenv("JWT_SECRET"),
 		CORSOrigins:   strings.Split(getEnv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"), ","),
 		StaticDir:     os.Getenv("STATIC_DIR"),
+		UploadDir:     getEnv("UPLOAD_DIR", "uploads"),
 		MigrationsDir: getEnv("MIGRATIONS_DIR", "sql/migrations"),
 		SeedDemo:      os.Getenv("SEED_DEMO") == "true",
 		AdminEmail:    os.Getenv("ADMIN_EMAIL"),

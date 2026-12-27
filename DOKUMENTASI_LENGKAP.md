@@ -1,7 +1,7 @@
 > **Dokumen lama dan tidak akurat lagi.** Jangan dipakai sebagai acuan. Lihat [README](./README.md), [PRD](./docs/PRD.md), [daftar fitur](./docs/FEATURES.md), dan [panduan deploy](./docs/DEPLOY_VM.md).
 
 # 📖 DOKUMENTASI LENGKAP SISTEM & PANDUAN PENGUJIAN END-TO-END
-# Examify CBT Platform (Computer-Based Test & Real-Time Proctoring)
+# cuyexam (Computer-Based Test & Real-Time Proctoring)
 
 Dokumen ini merupakan integrasi menyeluruh dari seluruh spesifikasi teknis, arsitektur sistem, skema basis data, inventaris direktori, spesifikasi fitur per peran, panduan instalasi, serta skenario pengujian (*end-to-end testing walkthrough*) dari login awal hingga publikasi nilai untuk seluruh peran (*role*).
 
@@ -29,7 +29,7 @@ Dokumen ini merupakan integrasi menyeluruh dari seluruh spesifikasi teknis, arsi
 
 ## 1. Ringkasan Eksekutif Proyek
 
-**Examify** adalah platform Computer-Based Test (CBT) modern yang dirancang untuk institusi pendidikan dan asesmen profesional berskala besar. Sistem ini mengintegrasikan:
+**cuyexam** adalah platform Computer-Based Test (CBT) modern yang dirancang untuk institusi pendidikan dan asesmen profesional berskala besar. Sistem ini mengintegrasikan:
 - **Pengawasan Waktu Nyata (*Real-time Proctoring*)**: Pemantauan presensi dan pelanggaran siswa detik-demi-detik melalui koneksi WebSocket persisten.
 - **Integritas Ujian Tinggi**: Proteksi *Safe Exam Browser* (SEB), pelarangan *copy-paste*, deteksi *window blur* / pindah tab, serta penguncian tombol pintas *developer tools*.
 - **Autosave Tangguh (*Resilient Autosave*)**: Sinkronisasi jawaban seketika ($400\text{ ms}$ debounce) dengan antrean cadangan *offline* lokal jika koneksi terputus tiba-tiba.
@@ -421,8 +421,8 @@ docker compose ps
 
 | Peran (*Role*) | Email | Password | Kegunaan Pengujian |
 |---|---|---|---|
-| **Guru / Pengawas** | `teacher@examify.com` | `password` | Manajemen Bank Soal, Persiapan Ujian, Live Proctoring, Koreksi Esai |
-| **Siswa** | `siswa@examify.com` | `password` | Mengerjakan Ujian, Uji Autosave, Uji Anti-Curang, Lembar Nilai |
+| **Guru / Pengawas** | `teacher@cuyexam.test` | `password` | Manajemen Bank Soal, Persiapan Ujian, Live Proctoring, Koreksi Esai |
+| **Siswa** | `siswa@cuyexam.test` | `password` | Mengerjakan Ujian, Uji Autosave, Uji Anti-Curang, Lembar Nilai |
 | **Admin** | *(Buat via Register / DB)* | `password` | Uji Manajemen Akun Pengguna & Deaktivasi User |
 
 ---
@@ -433,20 +433,20 @@ docker compose ps
 2. **Buka Menu Pengguna**: Navigasikan ke `/admin/users`.
 3. **Tambah Pengguna Baru**:
    - Klik tombol **Tambah Pengguna**.
-   - Masukkan Nama: `Siswa Baru Test`, Email: `siswa.baru@examify.com`, Password: `password`, Role: `student`.
+   - Masukkan Nama: `Siswa Baru Test`, Email: `siswa.baru@cuyexam.test`, Password: `password`, Role: `student`.
    - Klik **Simpan**. Verifikasi akun baru muncul di tabel daftar pengguna.
 4. **Uji Deaktivasi Akun**:
-   - Pada baris akun `siswa.baru@examify.com`, klik tombol **Nonaktifkan (Deactivate)**.
+   - Pada baris akun `siswa.baru@cuyexam.test`, klik tombol **Nonaktifkan (Deactivate)**.
    - Status akun berubah menjadi nonaktif (`is_active = false`).
 5. **Verifikasi Penolakan Login**:
-   - Buka tab *Incognito* / *Private Browser*, coba login dengan `siswa.baru@examify.com` / `password`.
+   - Buka tab *Incognito* / *Private Browser*, coba login dengan `siswa.baru@cuyexam.test` / `password`.
    - **Hasil yang Diharapkan**: Sistem menampilkan pesan error: *"Akun Anda telah dinonaktifkan oleh administrator"* (HTTP 403 Forbidden).
 
 ---
 
 ### C. Skenario 2: Pengujian Role Guru (Bank Soal & Persiapan Ujian)
 
-1. **Login Guru**: Buka `http://localhost:5173/login`. Masuk dengan `teacher@examify.com` / `password`.
+1. **Login Guru**: Buka `http://localhost:5173/login`. Masuk dengan `teacher@cuyexam.test` / `password`.
 2. **Kelola Bank Soal (`/teacher/bank-soal`)**:
    - Klik **Tambah Kategori**: Masukkan nama *"Ujian Akhir Semester (UAS)"*.
    - **Buat Soal 1 (Pilihan Ganda)**:
@@ -468,7 +468,7 @@ docker compose ps
    - Klik **Buat Sesi Ujian Baru**.
    - **Tab Parameter**: Judul: *"UAS Pemrograman Web"*, Durasi: `60` menit, KKM: `70`, Acak Soal: `Aktif`, SEB: `Nonaktif`.
    - **Tab Soal**: Centang ketiga soal yang baru dibuat di atas.
-   - **Tab Peserta**: Centang nama siswa `SISWA DEMO` (`siswa@examify.com`).
+   - **Tab Peserta**: Centang nama siswa `SISWA DEMO` (`siswa@cuyexam.test`).
    - Klik tombol **Publikasikan Ujian (Publish)**.
    - **Salin Token Ujian**: Sistem akan menampilkan token ujian 6 digit (misal: `X8K2M1`). Catat token ini untuk siswa.
 
@@ -476,7 +476,7 @@ docker compose ps
 
 ### D. Skenario 3: Pengujian Role Siswa (Pelaksanaan Ujian & Anti-Cheat)
 
-1. **Login Siswa**: Buka tab peramban baru di `http://localhost:5173/login`. Masuk dengan `siswa@examify.com` / `password`.
+1. **Login Siswa**: Buka tab peramban baru di `http://localhost:5173/login`. Masuk dengan `siswa@cuyexam.test` / `password`.
 2. **Pilih Ujian di Dashboard (`/student/dashboard`)**:
    - Terlihat kartu ujian *"UAS Pemrograman Web"*.
    - Klik tombol **Mulai Ujian**.
@@ -503,7 +503,7 @@ docker compose ps
 
 1. Kembali ke peramban Guru pada halaman **Dasbor Pengawas (`/teacher/dashboard`)**.
 2. **Pantau Siswa Aktif**:
-   - Terlihat baris siswa `SISWA DEMO` (`siswa@examify.com`).
+   - Terlihat baris siswa `SISWA DEMO` (`siswa@cuyexam.test`).
    - Indikator status: Menampilkan status terkini (*Active* saat mengerjakan, *Submitted* saat selesai).
    - Kolom IP Address dan User Agent peramban siswa terdata lengkap.
    - Kolom **Pelanggaran (Cheat Count)**: Menampilkan angka pelanggaran yang dilakukan siswa saat meninggalkan tab pada Skenario 3.

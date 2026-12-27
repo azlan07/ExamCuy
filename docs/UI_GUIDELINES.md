@@ -1,120 +1,80 @@
-# Kaidah UI: Examify
+# Kaidah UI cuyexam
 
-> Label **[Disarankan]** ditulis sebelum perbaikan 21 Desember 2026; sebagian sudah diterapkan (konfirmasi server, teks minimum 12 px, `aria-label`).
-
-Berlaku untuk UI baru dan perubahan UI. Token dan pola ada di [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
-
-Tanda: **[Ada]** = sudah menjadi kebiasaan di kode. **[Disarankan]** = belum diterapkan atau belum konsisten.
+Berlaku untuk UI baru dan perubahan UI. Token dan komponen ada di [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
 
 ## 1. Prinsip
 
-1. **[Disarankan]** Jangan menampilkan "berhasil" sebelum server mengonfirmasi (AUD-006, AUD-017, AUD-026).
-2. **[Disarankan]** Di layar ujian, keselamatan jawaban lebih penting daripada hiasan.
-3. **[Ada]** Satu aksi utama per area, memakai `primary`.
-4. **[Disarankan]** Jangan menampilkan angka atau fitur yang tidak nyata (AUD-034).
+1. Di layar ujian, keselamatan jawaban lebih penting daripada tampilan.
+2. Jangan menampilkan "berhasil" sebelum server mengonfirmasi.
+3. Satu tombol `primary` per area. Aksi lain memakai `outline` atau `ghost`.
+4. Tampilkan hanya angka dan fitur yang nyata.
+5. Harus lancar di Chrome 88 pada komputer sekolah lama. Hindari blur, bayangan besar yang bergerak, dan animasi terus-menerus selain spinner.
 
 ## 2. Warna dan tema
 
-- **[Ada]** Pakai token semantik untuk latar, teks, dan garis. Jangan menulis hex.
-- **[Ada]** Warna status: emerald sukses, amber peringatan, red bahaya, indigo info.
-- **[Disarankan]** Pakai `red` saja untuk bahaya; hentikan `rose` pada kode baru.
-- **[Ada]** Warna status selalu punya varian `dark:`.
-- **[Disarankan]** Status tidak boleh hanya warna; sertakan teks atau ikon.
-- **[Disarankan]** Kontras teks minimal 4.5:1.
+- Pakai token semantik. Jangan menulis hex.
+- Periksa mode terang dan gelap. Dialog dirender langsung di `body`, jadi warnanya berasal dari `body`, bukan dari pembungkus halaman.
+- Status tidak boleh hanya warna; sertakan teks atau ikon.
+- Kontras teks minimal 4,5:1.
 
-## 3. Tipografi
+## 3. Teks
 
-- **[Ada]** Judul halaman tebal dan besar, disertai satu kalimat penjelas.
-- **[Disarankan]** Ukuran minimum 12 px (`text-xs`). Jangan menambah `text-[8px]` sampai `text-[10px]`.
-- **[Disarankan]** Teks soal dan opsi di layar ujian minimal 14 px.
-- **[Ada]** `uppercase` hanya untuk label pendek.
+- Bahasa Indonesia, huruf kapital hanya di awal kalimat: "Tambah soal", bukan "Tambah Soal Baru".
+- Label tombol berupa kata kerja dan sama dengan judul dialog yang dibukanya.
+- Sebut "siswa" untuk orangnya dan "peserta" untuk daftar siswa dalam satu ujian. Istilah lain yang tetap: ujian, soal, KKM, token.
+- Pesan error menyebut apa yang salah dan langkah berikutnya. Jangan tampilkan error database.
+- Tanggal memakai format `id-ID`. Jadwal menyebut zona waktunya.
 
 ## 4. Tombol dan aksi
 
-- **[Disarankan]** Pakai komponen `Button` shadcn, bukan `<button>` dengan class salinan.
-- **[Ada]** Label berupa kata kerja: "Tambah Soal Baru", "Import CSV".
-- **[Ada]** Ikon di kiri label.
-- **[Disarankan]** Tombol ikon wajib punya `aria-label` (AUD-033).
-- **[Disarankan]** Target sentuh minimal 40×40 px di layar ujian dan mobile.
-- **[Disarankan]** Saat proses berjalan: nonaktifkan tombol, tampilkan spinner, cegah klik ganda.
+- Pakai `Button`. Target sentuh minimal 40 px, di layar ujian 44 px.
+- Tombol ikon wajib punya `aria-label`.
+- Saat proses berjalan: nonaktifkan tombol, tampilkan spinner, cegah klik ganda.
 
 ## 5. Form
 
-- **[Ada]** Label di atas input, terhubung lewat `for`/`id`.
-- **[Ada]** Form panjang dibagi tab bernomor (persiapan ujian).
-- **[Ada]** Beri teks bantu pada pengaturan yang berdampak.
-- **[Disarankan]** Tampilkan error di dekat bidangnya, bukan hanya toast.
-- **[Disarankan]** Peringatkan sebelum menutup form yang sudah diubah.
-- **[Disarankan]** Jangan tampilkan bidang yang tidak disimpan backend (penjelasan soal).
+- Pakai utility `field`, dengan label di atas input yang terhubung lewat `for`/`id`.
+- Form panjang dibagi langkah bernomor (susun ujian).
+- Error muncul di dekat bidangnya bila bidangnya jelas, misalnya token yang salah.
+- Form panjang memakai `Modal wide` supaya Escape tidak membuang ketikan.
 
 ## 6. Konfirmasi dan umpan balik
 
-- **[Ada]** Aksi destruktif atau tak bisa dibatalkan memakai `AlertDialog`: hapus, arsip, publikasi, batal publikasi, nonaktifkan user, submit ujian.
-- **[Disarankan]** Judul dialog menyebut aksi dan objeknya; tombolnya menyebut aksi ("Hapus Soal"), bukan "OK".
-- **[Ada]** Hasil aksi diberi tahu lewat toast.
-- **[Disarankan]** Satu mekanisme saja: `svelte-sonner`.
-- **[Disarankan]** Pesan error memakai bahasa pengguna dan langkah berikutnya. Jangan tampilkan error database (AUD-024).
+- Hapus, arsip, terbitkan, nonaktifkan, dan kumpulkan ujian memakai `AlertDialog`. Tombolnya menyebut aksinya, bukan "OK".
+- Hasil aksi diberi tahu lewat toast `svelte-sonner`.
 
 ## 7. Kondisi tampilan
 
-Setiap layar data wajib punya keempatnya:
-
 | Kondisi | Kaidah |
 |---|---|
-| Loading | **[Ada]** spinner; **[Disarankan]** `Skeleton` untuk daftar |
-| Kosong | **[Ada]** ikon, satu kalimat; **[Disarankan]** tombol aksi |
-| Error | **[Disarankan]** pesan dan tombol "Coba lagi" (sudah ada di dashboard siswa) |
-| Terkunci / tanpa akses | **[Ada]** badge "locked" dengan alasan |
+| Memuat | `Skeleton` untuk daftar, spinner untuk aksi |
+| Kosong | Kotak garis putus-putus, satu kalimat, dan tombol aksi bila ada |
+| Gagal | Pesan dan tombol "Coba lagi" |
+| Terkunci | Tombol nonaktif disertai alasannya |
 
 ## 8. Layar ujian
 
-- **[Ada]** Timer selalu terlihat; merah berdenyut di bawah 5 menit.
-- **[Ada]** Navigator nomor soal dengan legenda (dijawab, ragu-ragu, belum).
-- **[Ada]** Navigasi tombol panah dan PageUp/PageDown.
-- **[Ada]** Konfirmasi sebelum submit.
-- **[Disarankan]** Indikator simpan membedakan "tersimpan di perangkat" dan "tersimpan di server".
-- **[Disarankan]** Submit gagal: tetap di halaman, jawaban utuh, tawarkan ulang.
-- **[Disarankan]** Peringatan pelanggaran menyebut apa yang dicatat.
-- **[Disarankan]** Timer punya pengumuman `aria-live` pada ambang penting.
+- Timer boleh disembunyikan siswa, tetapi selalu tampil pada 5 menit terakhir. Peringatan muncul sekali saat tersisa 5 menit.
+- Status simpan membedakan "tersimpan di server" dan "tersimpan di perangkat".
+- Navigasi soal menunjukkan terjawab, belum, dan ragu-ragu, lengkap dengan legendanya.
+- Pindah soal selalu mulai dari atas soal.
+- Soal dengan lebih dari satu jawaban menyebutnya di atas pilihan dan memakai kotak, bukan bulatan.
+- Tambahan waktu dan pengumuman pengawas muncul di layar siswa tanpa menutup soal.
+- Konfirmasi kumpulkan menyebut jumlah soal yang belum dijawab.
+- Peringatan pelanggaran menyebut apa yang dicatat dan hitungannya (1 dari 3).
+- Jangan menjanjikan penguncian yang tidak didukung browser. Halaman konfirmasi menampilkan hasil pemeriksaan perangkat yang sebenarnya.
 
-## 9. Responsif
+## 9. Responsif dan aksesibilitas
 
-- **[Ada]** Sidebar menjadi drawer di bawah `lg`.
-- **[Disarankan]** Uji pada 360, 390, 768, 1024, 1280 px; tanpa scroll horizontal pada halaman (AUD-029).
-- **[Disarankan]** Tabel lebar dibungkus `overflow-x-auto`.
-- **[Ada]** Modal dibatasi `max-h-[90vh]` dengan isi dapat digulir.
+- Uji pada 360, 390, 768, 1024, 1280, dan 1366 px. Halaman tidak boleh bergeser ke samping.
+- Tabel lebar dibungkus `relative overflow-x-auto`. Tanpa `relative`, teks `sr-only` di dalam tabel melebarkan halaman.
+- Fokus keyboard harus terlihat. Dialog memakai `Modal` atau `AlertDialog` agar fokus terkunci di dalamnya.
 
-## 10. Aksesibilitas
+## 10. Checklist sebelum merge
 
-- **[Disarankan]** Modal memakai `AlertDialog` atau dialog dari bits-ui agar ada focus trap dan tombol Escape.
-- **[Disarankan]** Fokus keyboard terlihat; jangan `outline-none` tanpa pengganti.
-- **[Disarankan]** `lang="id"` pada `app.html`.
-- **[Disarankan]** Toggle memakai `checkbox` asli atau `role="switch"` berlabel.
-
-## 11. Bahasa
-
-- **[Disarankan]** Seluruh UI berbahasa Indonesia. Saat ini masih campur.
-
-| Sekarang | Sebaiknya |
-|---|---|
-| Question Bank | Bank Soal |
-| Exam Preparation | Persiapan Ujian |
-| Parameters & Info | Parameter & Info |
-| Select Questions | Pilih Soal |
-| Student Registration | Peserta |
-| Confirm Publication | Konfirmasi Publikasi |
-| Theme Mode | Mode Tema |
-
-- **[Ada]** Istilah: "Ujian", "Soal", "Peserta/Siswa", "KKM", "Token".
-- **[Disarankan]** Format tanggal `id-ID` dan sebutkan zona waktu pada jadwal (AUD-018).
-
-## 12. Checklist sebelum merge
-
-1. Terang dan gelap diperiksa.
-2. 360 px tanpa overflow.
-3. Loading, kosong, dan error ada.
-4. Bisa dipakai dengan keyboard; tombol ikon berlabel.
-5. Tidak ada teks di bawah 12 px yang baru.
-6. Sukses hanya tampil setelah respons server.
-7. Konten HTML dari pengguna disanitasi sebelum `{@html}` (AUD-008).
-8. `pnpm check` lulus.
+1. Terang dan gelap diperiksa, termasuk dialog.
+2. 360 px tanpa geser ke samping.
+3. Kondisi memuat, kosong, dan gagal ada.
+4. Bisa dipakai dengan keyboard.
+5. Konten HTML dari pengguna disanitasi sebelum `{@html}`.
+6. `pnpm check`, `pnpm test`, `pnpm build`, dan `./e2e.sh` lulus.

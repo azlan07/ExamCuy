@@ -15,7 +15,7 @@ async function signIn(browser, email, pass = password, viewport = { width: 1280,
 	});
 	page.on('dialog', (d) => d.accept());
 	await page.goto('/login');
-	await page.fill('input[type=email]', email);
+	await page.fill('#email', email);
 	await page.fill('input[type=password]', pass);
 	await page.click('button[type=submit]');
 	await page.waitForURL((u) => !u.pathname.startsWith('/login'));
@@ -47,25 +47,25 @@ test('import, author, lockdown three strikes, reopen, submit, export', async ({ 
 	const teacher = await signIn(browser, 'guru@e2e.test');
 	await test.step('create a category and a question in the UI', async () => {
 		await teacher.goto('/teacher/bank-soal');
-		await teacher.getByText('Tambah Kategori Baru').click();
-		await teacher.locator('form input[type=text]:visible').first().fill('Kategori Uji');
-		await teacher.getByText('Simpan Kategori').click();
-		await teacher.getByRole('heading', { name: 'Kategori Uji' }).locator('xpath=ancestor::div[.//button[contains(., "Buka Soal")]][1]').getByRole('button', { name: 'Buka Soal' }).click();
-		await teacher.getByText('Tambah Soal Baru').click();
-		await teacher.locator('.ProseMirror').fill('Berapa 2 + 2?');
+		await teacher.getByRole('button', { name: 'Tambah kategori' }).first().click();
+		await teacher.fill('#catName', 'Kategori Uji');
+		await teacher.getByRole('button', { name: 'Simpan kategori' }).click();
+		await teacher.getByRole('button', { name: 'Kategori Uji', exact: true }).click();
+		await teacher.getByRole('button', { name: 'Tambah soal' }).first().click();
+		await teacher.locator('.ProseMirror').first().fill('Berapa 2 + 2?');
 		const options = teacher.getByPlaceholder(/Tuliskan jawaban untuk opsi/);
 		await expect(options.first()).toBeVisible();
 		for (let i = 0; i < (await options.count()); i++) await options.nth(i).fill(i === 0 ? 'Empat' : `Salah ${i}`);
-		await teacher.locator('input[type=checkbox]:visible').first().check();
-		await teacher.getByText('Simpan Soal').click();
-		await expect(teacher.getByText('Berapa 2 + 2?')).toBeVisible();
+		await teacher.locator('input[name=key]').first().check();
+		await teacher.getByRole('button', { name: 'Simpan soal' }).click();
+		await expect(teacher.getByRole('region', { name: 'Daftar soal' }).getByText('Berapa 2 + 2?')).toBeVisible();
 	});
 
 	const teacherToken = (await api(request, '/auth/login', null, { email: 'guru@e2e.test', password })).token;
 	const questions = await api(request, '/questions', teacherToken);
 	const students = (await api(request, '/students', teacherToken)).filter((s) => s.email === 'siswa1@e2e.test');
 	const exam = await api(request, '/exams', teacherToken, {
-		title: 'Ujian Terkunci', duration: 30, passing_score: 70, token: 'E2E123', lockdown: true,
+		title: 'Ujian Terkunci', duration: 30, passing_score: 70, token: 'E2E123', lockdown: true, result_visibility: 'full_review',
 		questions: questions.map((q) => ({ question_id: q.id })), participants: students.map((s) => s.id)
 	});
 	await api(request, `/exams/${exam.id}/publish`, teacherToken, {}, 'PATCH');
@@ -74,9 +74,9 @@ test('import, author, lockdown three strikes, reopen, submit, export', async ({ 
 	const student = await signIn(browser, 'siswa1@e2e.test', password, { width: 390, height: 844 });
 	await test.step('start in fullscreen and answer', async () => {
 		await student.goto(`/student/exam/${exam.id}`);
-		await student.getByPlaceholder('CONTOH: AB12CD').fill('E2E123');
-		await student.getByRole('button', { name: 'Mulai Kerjakan Ujian Sekarang' }).click();
-		await expect(student.getByText('Navigasi Soal')).toBeVisible();
+		await student.getByPlaceholder('AB12CD').fill('E2E123');
+		await student.getByRole('button', { name: 'Mulai ujian' }).click();
+		await expect(student.getByText('Navigasi soal')).toBeVisible();
 		await expect.poll(() => student.evaluate(() => !!document.fullscreenElement)).toBeTruthy();
 		await student.getByText('Empat', { exact: true }).click();
 		await expect(student.getByText('Tersimpan di server')).toBeVisible();
@@ -106,14 +106,15 @@ test('import, author, lockdown three strikes, reopen, submit, export', async ({ 
 
 	await test.step('teacher reopens, student resumes with saved answer and submits', async () => {
 		await teacher.goto('/teacher/persiapan-ujian');
-		await teacher.getByRole('button', { name: /Detail & Penilaian/ }).click();
+		await teacher.getByRole('button', { name: 'Peserta dan nilai' }).click();
 		await expect(teacher.getByText('CURANG', { exact: true })).toBeVisible();
-		await teacher.getByRole('button', { name: 'Buka Kembali' }).click();
+		await teacher.getByRole('button', { name: 'Buka kembali' }).first().click();
+		await teacher.getByRole('button', { name: 'Buka ujian' }).click();
 		await expect(teacher.getByText('Ujian dibuka kembali').first()).toBeVisible();
 
 		await student.goto(`/student/exam/${exam.id}`);
-		await student.getByRole('button', { name: 'Lanjutkan Mengerjakan Ujian' }).click();
-		await expect(student.getByText('Navigasi Soal')).toBeVisible();
+		await student.getByRole('button', { name: 'Lanjutkan ujian' }).click();
+		await expect(student.getByText('Navigasi soal')).toBeVisible();
 		await student.getByRole('button', { name: /Kumpulkan Ujian/ }).click();
 		await student.getByRole('alertdialog').getByRole('button', { name: 'Ya, Kumpulkan' }).click();
 		await expect(student.getByText('Ujian berhasil dikirim!')).toBeVisible();
@@ -122,20 +123,20 @@ test('import, author, lockdown three strikes, reopen, submit, export', async ({ 
 	await test.step('student reads the summary and the explanation', async () => {
 		await api(request, `/exams/${exam.id}/publish-results`, teacherToken, {}, 'PATCH');
 		await student.goto(`/student/exam/${exam.id}`);
-		await expect(student.getByText('Ujian Ini Telah Selesai Dikerjakan')).toBeVisible();
-		await student.getByRole('button', { name: /Buka Pembahasan/ }).click();
-		await expect(student.getByText('Hasil Ujian Uraian & Objektif')).toBeVisible();
+		await expect(student.getByText('Ujian sudah selesai')).toBeVisible();
+		await student.getByRole('button', { name: 'Buka pembahasan' }).click();
+		await expect(student.getByText('Hasil dan pembahasan')).toBeVisible();
 		await noSideScroll(student);
-		await student.getByRole('button', { name: 'Ringkasan Konfirmasi' }).click();
-		await expect(student.getByText('Total Skor Anda')).toBeVisible();
+		await student.getByRole('button', { name: 'Ringkasan ujian' }).click();
+		await expect(student.getByText('Skor Anda')).toBeVisible();
 	});
 
 	await test.step('regrade and export', async () => {
-		await teacher.getByRole('button', { name: 'Muat Ulang Data' }).click();
-		await expect(teacher.getByText('100 Poin (100%)')).toBeVisible();
-		await teacher.getByRole('button', { name: 'Hitung Ulang Nilai' }).click();
+		await teacher.getByRole('button', { name: 'Muat ulang' }).click();
+		await expect(teacher.getByText('100 (100%)')).toBeVisible();
+		await teacher.getByRole('button', { name: 'Hitung ulang nilai' }).click();
 		await expect(teacher.getByText('Nilai dihitung ulang')).toBeVisible();
-		const [download] = await Promise.all([teacher.waitForEvent('download'), teacher.getByRole('button', { name: /Export Excel/ }).click()]);
+		const [download] = await Promise.all([teacher.waitForEvent('download'), teacher.getByRole('button', { name: 'Ekspor Excel' }).click()]);
 		expect(download.suggestedFilename()).toMatch(/\.xlsx$/);
 		await noSideScroll(teacher);
 	});
